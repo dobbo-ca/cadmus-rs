@@ -102,7 +102,7 @@ fn format_g(v: f64, prec: Option<usize>) -> String {
 /// Reads `path` whole, but refuses a file over `max` bytes without reading past it.
 fn read_capped(path: &str, max: usize) -> std::io::Result<Vec<u8>> {
     let mut buf = Vec::new();
-    std::fs::File::open(path)?
+    std::fs::File::open(path)? // nosemgrep: rust.actix.path-traversal.tainted-path.tainted-path -- local CLI, the path is the caller's own argument
         .take(max as u64 + 1)
         .read_to_end(&mut buf)?;
     if buf.len() > max {
