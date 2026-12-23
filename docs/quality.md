@@ -30,7 +30,7 @@ every push after that); it is not a required check, and it never cancels a run t
 - Fewer than 10 crops from the slides fails the gate (status 2: no page was read or cut). The
   Aperio label pages proper (387x463 and 415x422, LZW) give no crop: they hold a barcode and
   little text; the crops come from the macro, thumbnail and Ventana/Philips pages.
-- If the slides give fewer than 100 crops, the 30 line images of the parity corpus (`tests/data/lines`)
+- If the slides give fewer than 100 crops, the 26 line images of the parity corpus (`tests/data/lines`)
   are added, and the summary says so.
 - Each crop runs through the full recognizer report of the parity oracles (`line-` inputs): the
   imaging operators, the forward pass (hash of every activation), the greedy decode, the beam

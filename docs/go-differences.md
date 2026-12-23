@@ -1,7 +1,8 @@
 # Differences from the Go library
 
 - No PNG: `cadmusdump -activations` and the line corpus read binary PGM. The corpus
-  (`tests/data/lines`) is the Go repo's PNGs converted with Go's `color.GrayModel`.
+  (`tests/data/lines`) is the Go repo's PNGs converted with Go's `color.GrayModel`. Ids 0004
+  and 0008 are not used.
 - Go panics on bad arguments (wrong depth, empty bitmap, bad connectivity) become `Error`s.
 - `tessdata`: a unicharset must be UTF-8; layer nesting is capped at 64; strings read from the
   model (layer names, the spec and the version string) are lossily decoded.
