@@ -692,7 +692,7 @@ fn read_float64_matrix(r: &mut Reader, budget: &Budget) -> Result<Matrix, Error>
 }
 
 /// `ceil_log2` from src/lstm/lstm.cpp.
-fn ceil_log2(n: u32) -> u32 {
+pub(super) fn ceil_log2(n: u32) -> u32 {
     if n == 0 {
         return 0;
     }
