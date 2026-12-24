@@ -1,7 +1,6 @@
+# Runs from /ci (pr.yml) and by hand. ci-cache.yml warms the layer cache on main.
 name: ci
 on:
-  pull_request: {}
-  push: { branches: [main] }
   workflow_dispatch: {}
   workflow_call:
     inputs:
@@ -15,8 +14,6 @@ jobs:
   # The checks run inside .github/ci/Dockerfile with BuildKit; the layers are saved to the Actions
   # cache (one scope per job).
   # x86_64 jobs run on ubuntu-24.04, arm64 jobs natively on ubuntu-24.04-arm (no emulation).
-  # The pull_request run has only `test` and `fuzz-build`; arm64, parity and parity-arm64 run on
-  # /ci (pr.yml), on main and on workflow_dispatch.
   # fuzz-build: the fuzz targets must build. fuzz.yml runs them nightly and on dispatch only, so a
   # break would otherwise go unseen until then. Not run, only built. (fuzz.yml also runs them on arm64.)
   check:
@@ -24,7 +21,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(github.event_name == 'pull_request' && '[{"name":"test","runner":"ubuntu-24.04","timeout":30,"target":"ci"},{"name":"fuzz-build","runner":"ubuntu-24.04","timeout":45,"target":"fuzz"}]' || '[{"name":"test","runner":"ubuntu-24.04","timeout":30,"target":"ci"},{"name":"arm64","runner":"ubuntu-24.04-arm","timeout":45,"target":"arm64"},{"name":"parity","runner":"ubuntu-24.04","timeout":60,"target":"parity"},{"name":"fuzz-build","runner":"ubuntu-24.04","timeout":45,"target":"fuzz"}]') }}
+        include:
+          - { name: test, runner: ubuntu-24.04, timeout: 30, target: ci }
+          - { name: arm64, runner: ubuntu-24.04-arm, timeout: 45, target: arm64 }
+          - { name: parity, runner: ubuntu-24.04, timeout: 60, target: parity }
+          - { name: fuzz-build, runner: ubuntu-24.04, timeout: 45, target: fuzz }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: ${{ matrix.timeout }}
     steps:
@@ -44,15 +45,13 @@ jobs:
           push: false
           outputs: type=cacheonly
           cache-from: type=gha,scope=cadmus-rs-${{ matrix.name }}
-          # Only main and dispatch runs export: a PR's cache is scoped to its ref, so no other PR
-          # could read it, and the export takes about two minutes. A /ci run only reads.
-          cache-to: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && format('type=gha,mode=max,scope=cadmus-rs-{0}', matrix.name) || '' }}
+          # A /ci run only reads the cache; dispatch runs export it, as ci-cache.yml does on main.
+          cache-to: ${{ github.event_name == 'workflow_dispatch' && format('type=gha,mode=max,scope=cadmus-rs-{0}', matrix.name) || '' }}
 
   # The Go side of parity-arm64: Go's math.Exp differs between amd64 and arm64, and the claim is that
   # Rust on aarch64 equals Go on amd64, so the Go subset runs here on x86_64 and parity-arm64
   # downloads its inputs and outputs.
   go-arm64-data:
-    if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -72,7 +71,7 @@ jobs:
           push: false
           outputs: type=local,dest=go-arm64-data
           cache-from: type=gha,scope=cadmus-rs-go-arm64-data
-          cache-to: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && 'type=gha,mode=max,scope=cadmus-rs-go-arm64-data' || '' }}
+          cache-to: ${{ github.event_name == 'workflow_dispatch' && 'type=gha,mode=max,scope=cadmus-rs-go-arm64-data' || '' }}
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: go-arm64-data
@@ -80,7 +79,6 @@ jobs:
 
   parity-arm64:
     needs: go-arm64-data
-    if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     steps:
@@ -104,4 +102,4 @@ jobs:
           push: false
           outputs: type=cacheonly
           cache-from: type=gha,scope=cadmus-rs-parity-arm64
-          cache-to: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && 'type=gha,mode=max,scope=cadmus-rs-parity-arm64' || '' }}
+          cache-to: ${{ github.event_name == 'workflow_dispatch' && 'type=gha,mode=max,scope=cadmus-rs-parity-arm64' || '' }}

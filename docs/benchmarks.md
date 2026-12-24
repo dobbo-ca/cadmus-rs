@@ -1,6 +1,6 @@
 # Benchmark
 
-`bench.yml` (dispatch and push to `main`, not required) runs `oracle -bench` (Go) and
+`bench.yml` (dispatch only, not required) runs `oracle -bench` (Go) and
 `examples/bench.rs` (Rust) in one container on the same model, the line corpus and the scan, and
 prints the ratio per class in the job summary (`tests/parity/bench.sh`) three times: with both at their
 default parallelism (Go's default `GOMAXPROCS`, Rust's default `max_threads` on a caller-held

@@ -21,12 +21,14 @@ files there are offline golden generators and are never part of the build).
 
 ## CI
 
-`.github/workflows/ci.yml` runs `.github/ci/Dockerfile` with BuildKit on GitHub-hosted runners. The only required
-status check of a PR is `test` (fmt, clippy `-D warnings`, `cargo test`, an aarch64 release build
-of the library); `fuzz-build` also runs on a PR and only builds the fuzz targets, so a break shows
-in the PR and not the next night. `arm64`, `parity` and `parity-arm64` run on a push to `main` and
-on `workflow_dispatch` (`gh workflow run ci.yml --ref <branch>` runs all of them on a branch), and
-must be green on `main`. `arm64` runs the `--lib` tests filtered to `nn::`, `imaging::`, `recog::`
+`.github/workflows/ci.yml` runs `.github/ci/Dockerfile` with BuildKit on GitHub-hosted runners. On a
+pull request it starts from a `/ci` comment (`.github/workflows/pr.yml`), which reports the one
+required status, `ci`. It runs `test` (fmt, clippy `-D warnings`, `cargo test`, an aarch64 release
+build of the library), `fuzz-build` (only builds the fuzz targets, so a break shows in the PR and not
+the next night), `arm64`, `parity` and `parity-arm64`, plus Semgrep. All of them also run on
+`workflow_dispatch` (`gh workflow run ci.yml --ref <branch>`). Nothing is tested again on the push to
+`main`; `.github/workflows/ci-cache.yml` only warms the layer cache there.
+`arm64` runs the `--lib` tests filtered to `nn::`, `imaging::`, `recog::`
 and `tessdata::network` natively on an arm64 runner (`ubuntu-24.04-arm`; there is no SIMD tier, so
 one run, and without the model, whose tests skip); `parity` and `parity-arm64` are described
 in [parity.md](parity.md).
