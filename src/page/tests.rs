@@ -320,11 +320,11 @@ fn real_model_reads_a_page() {
     assert!(mean <= 0.01, "mean CER = {mean:.4}");
     for (line, b) in got.iter().zip(&boxes) {
         for w in &line.words {
-            // Two pixels of play for a skew estimate that is not exactly zero.
-            let inside = w.bounds.min.x >= b.min.x - 2
-                && w.bounds.min.y >= b.min.y - 2
-                && w.bounds.max.x <= b.max.x + 2
-                && w.bounds.max.y <= b.max.y + 2;
+            // Play of the crop margin: faint edge pixels count as ink, and the skew is not exactly 0.
+            let inside = w.bounds.min.x >= b.min.x - 4
+                && w.bounds.min.y >= b.min.y - 4
+                && w.bounds.max.x <= b.max.x + 4
+                && w.bounds.max.y <= b.max.y + 4;
             assert!(inside, "{w:?} is outside {b:?}");
         }
     }
