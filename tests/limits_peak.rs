@@ -433,6 +433,21 @@ fn model_calls(first: bool, failures: &mut Vec<String>, report: &mut Vec<String>
         failures,
         report,
     );
+    // One line on a white page: segmentation, the crop and the recognition under one budget.
+    let (w, h) = (img.width + 80, img.height + 80);
+    let mut page = Bitmap::new(w, h, 8, &Limits::default()).expect("a small page");
+    page.pix.fill(255);
+    for y in 0..img.height {
+        for x in 0..img.width {
+            page.set(x + 40, y + 40, img.at(x, y));
+        }
+    }
+    check(
+        "recognize_page",
+        &|l| r.recognize_page(&page, l, &cancel).map(drop),
+        failures,
+        report,
+    );
     check(
         "recognize_text",
         &|l| r.recognize_text(&img, l, &cancel).map(drop),
