@@ -397,8 +397,8 @@ fn find_lines(
     }
     // A dash is too small to count when a row is cut, and can close the gap once it has joined.
     lines.dedup_by(|next, kept| {
-        let row = next.min.y + next.max.y < 2 * kept.max.y
-            && kept.min.y + kept.max.y > 2 * next.min.y;
+        let row =
+            next.min.y + next.max.y < 2 * kept.max.y && kept.min.y + kept.max.y > 2 * next.min.y;
         let join = row && gap(*kept, *next) <= kept.dy().min(next.dy());
         if join {
             *kept = union(*kept, *next);
