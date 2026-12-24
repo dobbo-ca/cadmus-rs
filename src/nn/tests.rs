@@ -569,9 +569,10 @@ fn reverse_data_transforms() {
         src.write_time_step(t, &[t as f64]);
     }
     let b = bud();
-    let x = super::layers::reverse_data_for_test(&src, ReversalKind::ReverseX, &b).unwrap();
+    let x = super::layers::reverse_data(&src, ReversalKind::ReverseX, &mut Ctx::new(&b)).unwrap();
     assert_eq!(read(&x, x.map.t(0, 0))[0], 2.0);
-    let tr = super::layers::reverse_data_for_test(&src, ReversalKind::TransposeXY, &b).unwrap();
+    let tr =
+        super::layers::reverse_data(&src, ReversalKind::TransposeXY, &mut Ctx::new(&b)).unwrap();
     assert_eq!(tr.map, sm(3, 2));
     assert_eq!(read(&tr, tr.map.t(2, 1))[0], src.map.t(1, 2) as f64);
 }

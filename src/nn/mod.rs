@@ -450,8 +450,3 @@ fn shape_error(what: &str, t: usize) -> Error {
 
 #[cfg(test)]
 mod tests;
-
-#[cfg(test)]
-pub(crate) fn go_log_for_test(x: f64) -> f64 {
-    funcs::go_log(x)
-}

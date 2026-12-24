@@ -916,12 +916,3 @@ impl Lstm {
         Ok((out, last_state))
     }
 }
-
-#[cfg(test)]
-pub(super) fn reverse_data_for_test(
-    src: &Tensor,
-    kind: ReversalKind,
-    budget: &Budget,
-) -> Result<Tensor, Error> {
-    reverse_data(src, kind, &mut Ctx::new(budget))
-}

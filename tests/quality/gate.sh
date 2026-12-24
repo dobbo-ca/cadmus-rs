@@ -1,9 +1,10 @@
 #!/bin/sh
 # Real-file OCR gate (docs/quality.md), run by the `quality` stage of .github/ci/Dockerfile:
-#   tests/quality/gate.sh <rust-oracle> <model> <report-dir> <slide>...
-# `labels` (tests/quality/labels, tiff-rs) cuts the text-line crops of the slides' label, macro and
-# thumbnail pages once into /crops; when that gives fewer than MIN_CROPS, the line corpus of the
-# parity job (tests/data/lines) is added. The Go oracle (`oracle` on PATH) and the Rust oracle then
+#   tests/quality/gate.sh <rust-oracle> <model> <report-dir> <slide-name>...
+# The `quality-data` stage runs `labels` (tests/quality/labels, tiff-rs) once: it cuts the text-line
+# crops of the slides' label, macro and thumbnail pages into /cut/crops, with /cut/labels.log and, on
+# a failure, /cut/labels.failed. The crops are copied to /crops; when there are fewer than MIN_CROPS,
+# the line corpus of the parity job (tests/data/lines) is added. The Go oracle (`oracle` on PATH) and the Rust oracle then
 # run the same crops (forward pass, greedy and beam decodes, recognize: text, words, confidences);
 # the Rust one twice, with 1 thread and with the default threads, and, when $RS_V4 names it, once more
 # built for x86-64-v4 (docs/performance.md) with the default threads. Every output tree must equal
@@ -21,7 +22,9 @@ fail() { echo "$1" >>"$report/errors.txt"; status=2; }
 
 rm -rf /crops /go-out /rs-out-1 /rs-out-0 /rs-out-v4
 mkdir -p /crops
-labels /crops "$@" >"$report/labels.log" || fail "labels failed"
+cp -r /cut/crops/. /crops/
+cp /cut/labels.log "$report/labels.log"
+[ ! -e /cut/labels.failed ] || fail "labels failed"
 nlabel=$(ls /crops | wc -l)
 [ "$nlabel" -ge 10 ] || fail "only $nlabel crops from the slides (no page was read or cut?)"
 ncorpus=0

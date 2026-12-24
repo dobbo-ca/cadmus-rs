@@ -696,10 +696,10 @@ fn matrices_are_charged_against_the_budget() {
 
 #[test]
 fn ceil_log2_is_the_lstm_one() {
-    assert_eq!(network::ceil_log2_for_test(64), 6);
-    assert_eq!(network::ceil_log2_for_test(65), 7);
-    assert_eq!(network::ceil_log2_for_test(1), 0);
-    assert_eq!(network::ceil_log2_for_test(0), 0);
+    assert_eq!(network::ceil_log2(64), 6);
+    assert_eq!(network::ceil_log2(65), 7);
+    assert_eq!(network::ceil_log2(1), 0);
+    assert_eq!(network::ceil_log2(0), 0);
 }
 
 #[test]

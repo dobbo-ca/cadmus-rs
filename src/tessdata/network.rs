@@ -802,11 +802,6 @@ impl Layer {
     }
 }
 
-#[cfg(test)]
-pub(super) fn ceil_log2_for_test(n: u32) -> u32 {
-    ceil_log2(n)
-}
-
 /// Go's `%f` of a float: six decimals, and `+Inf` and `-Inf` where Rust prints `inf`.
 fn go_f6(v: f64) -> String {
     if v.is_infinite() {
