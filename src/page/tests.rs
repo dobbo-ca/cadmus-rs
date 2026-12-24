@@ -139,6 +139,102 @@ fn find_lines_keeps_small_text() {
     );
 }
 
+/// Thirty letters of body text, 22 high, at row 300 from column 200.
+fn body_row() -> Vec<Component> {
+    (0..30)
+        .map(|i| solid(200 + 20 * i, 300, 15, 22))
+        .collect()
+}
+
+#[test]
+fn find_lines_orders_a_row_left_to_right() {
+    // A label with one descender, and its value across a wide gap.
+    let mut comps: Vec<Component> = (0..10).map(|i| solid(800 + 20 * i, 100, 15, 20)).collect();
+    comps.extend((0..10).map(|i| solid(200 + 20 * i, 100, 15, if i == 3 { 28 } else { 20 })));
+    assert_eq!(
+        lines_of(&comps, 0.0, 500.0),
+        [
+            Rect::new(200, 100, 395, 128),
+            Rect::new(800, 100, 995, 120)
+        ]
+    );
+}
+
+#[test]
+fn find_lines_keeps_marks_with_headings() {
+    let body = Rect::new(200, 300, 795, 322);
+    // A large heading with the dot of an i and a period.
+    let mut comps = body_row();
+    comps.extend((0..6).map(|i| solid(200 + 80 * i, 100, 60, 107)));
+    comps.push(solid(262, 100, 15, 15));
+    comps.push(solid(675, 192, 15, 15));
+    assert_eq!(
+        lines_of(&comps, 0.0, 500.0),
+        [Rect::new(200, 100, 690, 207), body]
+    );
+    // A lowercase heading, the dot of its i well above it.
+    let mut comps = body_row();
+    comps.extend((0..6).map(|i| solid(200 + 40 * i, 100, 30, 52)));
+    comps.push(solid(210, 80, 10, 10));
+    assert_eq!(
+        lines_of(&comps, 0.0, 500.0),
+        [Rect::new(200, 80, 430, 152), body]
+    );
+}
+
+#[test]
+fn find_lines_tells_underlines_from_frames() {
+    let rows = [Rect::new(200, 100, 395, 120), Rect::new(200, 150, 395, 170)];
+    // An underline joined to the descenders of its heading is kept.
+    let mut comps = two_rows();
+    comps.push(comp(200, 300, 720, 73, 8100));
+    assert_eq!(
+        lines_of(&comps, 0.0, 500.0),
+        [rows[0], rows[1], Rect::new(200, 300, 920, 373)]
+    );
+    // A box only twice as wide as high, around both rows, is not.
+    let mut comps = two_rows();
+    comps.push(comp(180, 80, 240, 120, 2124));
+    assert_eq!(lines_of(&comps, 0.0, 300.0), rows);
+}
+
+#[test]
+fn find_lines_keeps_rows_apart_beside_larger_text() {
+    let rows = [Rect::new(200, 100, 395, 120), Rect::new(200, 150, 395, 170)];
+    // A drop cap three times the text height.
+    let mut comps = two_rows();
+    comps.push(solid(140, 100, 50, 60));
+    assert_eq!(
+        lines_of(&comps, 0.0, 300.0),
+        [rows[0], Rect::new(140, 100, 190, 160), rows[1]]
+    );
+    // A drop cap beside a row with a parenthesis.
+    let mut comps = two_rows();
+    comps[0] = solid(200, 100, 15, 39);
+    comps.push(solid(140, 100, 50, 80));
+    assert_eq!(
+        lines_of(&comps, 0.0, 300.0),
+        [
+            Rect::new(200, 100, 395, 139),
+            Rect::new(140, 100, 190, 180),
+            rows[1]
+        ]
+    );
+    // A heading left of a gutter, two rows of body text right of it.
+    let mut comps: Vec<Component> = (0..4).map(|i| solid(810 + 50 * i, 100, 40, 54)).collect();
+    for y in [90, 140] {
+        comps.extend((0..10).map(|i| solid(1075 + 20 * i, y, 15, 30)));
+    }
+    assert_eq!(
+        lines_of(&comps, 0.0, 700.0),
+        [
+            Rect::new(1075, 90, 1270, 120),
+            Rect::new(810, 100, 1000, 154),
+            Rect::new(1075, 140, 1270, 170),
+        ]
+    );
+}
+
 #[test]
 fn find_lines_honours_cancel() {
     let budget = Budget::new(&lim());
@@ -298,6 +394,16 @@ fn real_model_survives_pages_without_text() {
         }
     });
     assert_eq!(r.recognize_page(&long, &narrow, &nc()), Ok(Vec::new()));
+    // So is one that only the scaler's rounding takes over: 973x35 scales to 1001 wide.
+    let just_over = page(1000, 100, &|i| {
+        let (x, y) = (i % 1000, i / 1000);
+        if (40..67).contains(&y) && (10..975).contains(&x) && (x - 10) % 30 < 20 {
+            0
+        } else {
+            255
+        }
+    });
+    assert_eq!(r.recognize_page(&just_over, &narrow, &nc()), Ok(Vec::new()));
     let noise = |i: usize| ((i as u32).wrapping_mul(2_654_435_761) >> 24) as u8;
     for p in [
         page(0, 0, &|_| 0),

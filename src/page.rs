@@ -99,7 +99,8 @@ impl Recognizer {
                 continue;
             }
             // Too wide for the limits once scaled: one such line must not cost the others.
-            let scaled_width = scaled / rect.dy() as usize;
+            // Rounded up, as the scaler rounds to nearest.
+            let scaled_width = scaled.div_ceil(rect.dy() as usize);
             if limits
                 .check_plane(scaled_width, self.net.input_height)
                 .is_err()
@@ -194,9 +195,14 @@ fn gap(a: Rect, b: Rect) -> isize {
 }
 
 /// Heights too different for one line, as a drop cap and the text beside it: the taller is over
-/// three times the text height and over two and a half times the other.
+/// twice the text height and over twice the other.
 fn apart(a: isize, b: isize, median: isize) -> bool {
-    a.max(b) > 3 * median && 2 * a.max(b) > 5 * a.min(b)
+    a.max(b) > 2 * median && a.max(b) > 2 * a.min(b)
+}
+
+/// A dot, comma or hyphen of text `tallest` high: small both ways, so never a line of its own.
+fn is_mark(r: Rect, tallest: isize) -> bool {
+    3 * r.dx().max(r.dy()) <= tallest
 }
 
 /// The median height of the boxes that are not dots or noise.
@@ -249,7 +255,8 @@ fn find_lines(
         let (w, h) = (c.bounds.dx(), c.bounds.dy());
         let big = h > 2 * page_median;
         let rule = big && w * 12 < h;
-        let frame = big && w > 2 * h && c.pixels.saturating_mul(4) < w.saturating_mul(h) as usize;
+        // Under an eighth ink: an underlined word is denser.
+        let frame = big && c.pixels.saturating_mul(8) < w.saturating_mul(h) as usize;
         if rule || frame {
             continue;
         }
@@ -324,9 +331,17 @@ fn find_lines(
             while let Some(j) = (kept.saturating_sub(WINDOW)..kept).rev().find(|&j| {
                 let a = segs[j];
                 let overlap = a.r.max.y.min(s.r.max.y) - a.r.min.y.max(s.r.min.y);
+                // A mark reaches as far as the text it belongs to; two pieces of text only as
+                // far as both do, so a heading does not reach across a gutter of body text.
+                let mark = is_mark(a.r, s.tallest) || is_mark(s.r, a.tallest);
+                let reach = if mark {
+                    a.reach.max(s.reach)
+                } else {
+                    a.reach.min(s.reach)
+                };
                 overlap * 3 >= a.r.dy().min(s.r.dy())
-                    && gap(a.r, s.r) <= a.reach.max(s.reach)
-                    && !apart(a.tallest, s.tallest, median)
+                    && gap(a.r, s.r) <= reach
+                    && (mark || !apart(a.tallest, s.tallest, median))
             }) {
                 let a = segs[j];
                 s = Seg {
@@ -343,7 +358,7 @@ fn find_lines(
         segs.truncate(kept);
         segs.sort_unstable_by_key(|s| s.r.min.y);
 
-        // Dots, commas and accents join the nearest segment they are within a quarter height of.
+        // Dots, commas and accents join the nearest segment within a third of its height.
         let base = lines.len();
         budget.reserve(&mut lines, segs.len())?;
         lines.extend(segs.iter().map(|s| s.r));
@@ -354,7 +369,7 @@ fn find_lines(
             let near = (i.saturating_sub(WINDOW / 2)..segs.len().min(i + WINDOW / 2))
                 .filter(|&j| {
                     let s = segs[j];
-                    let slack = s.r.dy() / 4;
+                    let slack = s.r.dy() / 3;
                     c >= 2 * (s.r.min.y - slack)
                         && c <= 2 * (s.r.max.y + slack)
                         && gap(s.r, r) <= s.reach
@@ -373,7 +388,13 @@ fn find_lines(
     let rest_bytes = rest.capacity() * size_of::<Rect>();
     drop(rest);
     budget.release(rest_bytes);
+    // By row, then left to right: boxes are of one row if each holds the other's centre.
     lines.sort_unstable_by_key(|r| (r.min.y + r.max.y, r.min.x));
+    for row in lines.chunk_by_mut(|a, b| {
+        b.min.y + b.max.y < 2 * a.max.y && a.min.y + a.max.y > 2 * b.min.y
+    }) {
+        row.sort_unstable_by_key(|r| r.min.x);
+    }
     Ok(lines)
 }
 
