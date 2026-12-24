@@ -450,15 +450,15 @@ fn model_size_limit() {
     assert!(Recognizer::new(&[0; 8], &lim(), &nc()).is_err());
 }
 
-struct CorpusLine {
+pub(crate) struct CorpusLine {
     name: String,
-    image: Bitmap,
-    oracle: String,
+    pub(crate) image: Bitmap,
+    pub(crate) oracle: String,
 }
 
 /// One arm of `tests/data/lines` ("h36": already 36 px tall; "native"): the line images as PGM
 /// (converted from the Go repo's PNGs) with the `tesseract --psm 13` oracle text.
-fn load_corpus(arm: &str) -> Vec<CorpusLine> {
+pub(crate) fn load_corpus(arm: &str) -> Vec<CorpusLine> {
     let dir = format!("{}/tests/data/lines/{arm}", env!("CARGO_MANIFEST_DIR"));
     let mut names: Vec<String> = std::fs::read_dir(&dir)
         .unwrap()
@@ -484,7 +484,7 @@ fn load_corpus(arm: &str) -> Vec<CorpusLine> {
 }
 
 /// The Levenshtein character error rate of `got` against `want`.
-fn cer(got: &str, want: &str) -> f64 {
+pub(crate) fn cer(got: &str, want: &str) -> f64 {
     let (a, b): (Vec<char>, Vec<char>) = (want.chars().collect(), got.chars().collect());
     if a.is_empty() {
         return if b.is_empty() { 0.0 } else { 1.0 };
@@ -529,7 +529,7 @@ fn corpus_is_present_and_consistent() {
     }
 }
 
-fn real_recognizer() -> Option<Recognizer> {
+pub(crate) fn real_recognizer() -> Option<Recognizer> {
     let raw = real_model()?;
     Some(Recognizer::new(&raw, &lim(), &nc()).unwrap())
 }

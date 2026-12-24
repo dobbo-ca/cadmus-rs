@@ -44,7 +44,7 @@ impl Workspace {
 
     /// The heap the workspace holds, by capacity: what a call charges to its `Budget` before it
     /// grows anything.
-    pub(super) fn bytes(&self) -> usize {
+    pub(crate) fn bytes(&self) -> usize {
         self.scratch.bytes()
             + self.beam.bytes()
             + self.scored.bytes()

@@ -14,11 +14,11 @@ mod common;
 // generator and lexicon switch carry over): the mini model's, which runs a line in microseconds,
 // or, when bits 3-7 of the mode are all set (1 input in 32, so that the second a real line takes
 // does not dominate the run), the real model's. mode % 4: 0 forward (with a tap on every layer),
-// greedy decode and `recognize_text`, 1 recognize with the lexicon, 2 recognize without it, 3 walks
-// the lexicon with the pixel bytes as unichar ids. Bit 2 of the mode sets the cancel flag. Modes 1
-// and 2 also run `recognize_into` twice on one `Workspace` and `Line`, and the three results must be
-// equal (on the mini model, whose generator is reseeded before each call: the real model's
-// convolutions draw from copies of it that cannot be reseeded).
+// greedy decode, `recognize_text` and `recognize_page`, 1 recognize with the lexicon, 2 recognize
+// without it, 3 walks the lexicon with the pixel bytes as unichar ids. Bit 2 of the mode sets the
+// cancel flag. Modes 1 and 2 also run `recognize_into` twice on one `Workspace` and `Line`, and the
+// three results must be equal (on the mini model, whose generator is reseeded before each call:
+// the real model's convolutions draw from copies of it that cannot be reseeded).
 
 /// Whether two lines are the same, floats to the bit.
 fn same_line(a: &Line, b: &Line) -> bool {
@@ -88,6 +88,7 @@ fuzz_target!(|data: &[u8]| {
             common::no_oom(r.greedy_decode(&out, &limits, &cancel));
         }
         common::no_oom(r.recognize_text(&g, &limits, &cancel));
+        common::no_oom(r.recognize_page(&g, &limits, &cancel));
     } else {
         let same_rand = mode >> 3 != 0x1f;
         let mut ws = Workspace::default();

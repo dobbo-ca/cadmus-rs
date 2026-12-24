@@ -105,6 +105,7 @@ mod error;
 pub mod imaging;
 mod limits;
 pub mod nn;
+pub mod page;
 pub mod par;
 mod pool;
 pub mod recog;

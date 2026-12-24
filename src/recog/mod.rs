@@ -29,4 +29,4 @@ pub(crate) fn err(msg: impl Into<String>) -> Error {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
