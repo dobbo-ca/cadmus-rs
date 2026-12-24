@@ -1,4 +1,4 @@
-use super::words::{split_words, word_bounds};
+use super::words::{word_bounds, word_groups};
 use super::*;
 use crate::imaging::{Bitmap, Rect};
 use crate::nn::{Input, Layer, Rand, StrideMap, Tensor};
@@ -31,7 +31,7 @@ fn norm(img: &Bitmap) -> Result<Normalized, crate::Error> {
 fn prob_to_certainty_floor() {
     assert_eq!(prob_to_certainty(1.0), 0.0);
     assert!((prob_to_certainty(0.5) - 0.5f64.ln()).abs() < 1e-15);
-    assert_eq!(prob_to_certainty(0.5), crate::nn::go_log_for_test(0.5));
+    assert_eq!(prob_to_certainty(0.5), crate::nn::go_log(0.5));
     assert_eq!(prob_to_certainty(0.0), MIN_CERTAINTY);
     assert_eq!(prob_to_certainty(MIN_CERTAINTY.exp() / 2.0), MIN_CERTAINTY);
 }
@@ -133,7 +133,7 @@ fn split_words_at_spaces() {
         mk(5, "t", -0.3),
         mk(6, "o", -0.4),
     ];
-    let groups = split_words(&syms);
+    let groups: Vec<_> = word_groups(&syms).collect();
     assert_eq!(groups.len(), 2);
     assert_eq!((groups[0].start, groups[0].end), (0, 2));
     assert_eq!((groups[1].start, groups[1].end), (3, 5));

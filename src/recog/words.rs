@@ -89,12 +89,6 @@ impl Iterator for WordGroups<'_> {
     }
 }
 
-/// `word_groups` as a vec.
-#[cfg(test)]
-pub(super) fn split_words(syms: &[Scored]) -> Vec<WordGroup> {
-    word_groups(syms).collect()
-}
-
 pub(super) fn word_bounds(
     bounds: &[usize],
     start: usize,

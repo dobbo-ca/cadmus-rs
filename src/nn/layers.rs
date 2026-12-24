@@ -365,7 +365,11 @@ impl Reversed {
 }
 
 /// `NetworkIO::CopyWithXReversal`, `CopyWithYReversal` and `CopyWithXYTranspose`.
-fn reverse_data(src: &Tensor, kind: ReversalKind, cx: &mut Ctx) -> Result<Tensor, Error> {
+pub(super) fn reverse_data(
+    src: &Tensor,
+    kind: ReversalKind,
+    cx: &mut Ctx,
+) -> Result<Tensor, Error> {
     let mut m = src.map;
     if kind == ReversalKind::TransposeXY {
         m = m.transpose_xy();
@@ -915,13 +919,4 @@ impl Lstm {
         cx.free_f64(output);
         Ok((out, last_state))
     }
-}
-
-#[cfg(test)]
-pub(super) fn reverse_data_for_test(
-    src: &Tensor,
-    kind: ReversalKind,
-    budget: &Budget,
-) -> Result<Tensor, Error> {
-    reverse_data(src, kind, &mut Ctx::new(budget))
 }

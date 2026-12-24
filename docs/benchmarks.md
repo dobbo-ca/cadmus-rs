@@ -6,7 +6,8 @@ prints the ratio per class in the job summary (`tests/parity/bench.sh`) three ti
 default parallelism (Go's default `GOMAXPROCS`, Rust's default `max_threads` on a caller-held
 `ThreadPool` reused across calls, as a server would), with both on one thread (`GOMAXPROCS=1`,
 `max_threads` 1), and Go at its default against Rust with no caller pool (the crate's shared pool).
-Every class must be at or below 1.10x Go in all three tables.
+Every class must be at or below 1.10x Go in all three tables. The first and third tables run the same
+Go command, so Go runs once for both and they share that sample.
 
 `bench.yml` also prints two v4 tables, a report and not a gate: the Go oracle built with
 `GOAMD64=v4` against the bench example built with `-C target-cpu=x86-64-v4` and the false-deps

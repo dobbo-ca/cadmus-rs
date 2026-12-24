@@ -69,11 +69,14 @@ RUN --mount=type=cache,id=cadmus-rs-go-build,target=/root/.cache/go-build cd tes
     && GOAMD64=v4 go build -o /out/oracle-v4 . \
     && cd ../upstream && go build -o /out/cadmusdump ./cmd/cadmusdump
 
-FROM go-oracle AS go-run
+# The inputs are a stage of their own: go-run-arm64 takes them without the run of the whole corpus.
+FROM go-oracle AS go-inputs
 COPY tests/data tests/data
 COPY --from=model /eng.traineddata /model/eng.traineddata
 RUN /out/oracle -model /model/eng.traineddata -gen tests/data /inputs \
     && ls /inputs | wc -l && du -sh /inputs
+
+FROM go-inputs AS go-run
 RUN /out/oracle -model /model/eng.traineddata /inputs /go-out && ls /go-out | wc -l && du -sh /go-out
 # cadmusdump with each flag (and with all three), and its activation dump of one line image (the Go
 # tool reads a PNG, the Rust one a PGM: the oracle writes the PNG from the PGM).
@@ -97,19 +100,29 @@ COPY --from=model /eng.traineddata /model/eng.traineddata
 # The Rust oracle runs four times on the same inputs: with one thread (`-threads 1`, no pool, nothing
 # spawned), with the default `max_threads` (every CPU) on the crate's shared pool (the default `-pool
 # shared`: no caller pool), on a caller's pool (`-pool caller`) and on workers the call builds for
-# itself (`-pool percall`), and every output must equal the Go output.
+# itself (`-pool percall`), and every output must equal the Go output. The four runs are separate
+# processes started together, each with its own output tree; the trees are compared one after the
+# other (explain.sh uses fixed paths).
 RUN --mount=type=cache,id=cadmus-rs-registry,target=/usr/local/cargo/registry --mount=type=cache,id=cadmus-rs-target-parity,target=/src/target \
     --mount=type=bind,from=go-run,source=/inputs,target=/inputs,rw \
     --mount=type=bind,from=go-run,source=/go-out,target=/go-out,rw \
     cargo build --locked --release --example oracle \
     && echo "$(ls /inputs | wc -l) inputs, $(ls /go-out | wc -l) outputs" \
     && [ "$(ls /go-out | wc -l)" -ge 1000 ] \
-    && for t in "-threads 1" "-threads 0" "-threads 0 -pool caller" "-threads 0 -pool percall"; do \
-        echo "oracle $t" \
-        && target/release/examples/oracle $t -model /model/eng.traineddata /inputs /rust-out \
-        && [ "$(ls /go-out | wc -l)" -eq "$(ls /rust-out | wc -l)" ] \
-        && { diff -rq /go-out /rust-out >/tmp/diff.txt || { head -60 /tmp/diff.txt; wc -l /tmp/diff.txt; diff -r /go-out /rust-out | head -120; sh tests/parity/explain.sh; exit 1; }; } \
-        && rm -rf /rust-out || exit 1; \
+    && set -- "-threads 1" "-threads 0" "-threads 0 -pool caller" "-threads 0 -pool percall" \
+    && { n=0; pids=; rc=0; \
+        for t in "$@"; do \
+            n=$((n+1)); echo "oracle $n: $t"; \
+            { target/release/examples/oracle $t -model /model/eng.traineddata /inputs /rust-out-$n || { echo "oracle $t failed"; exit 1; }; } & \
+            pids="$pids $!"; \
+        done; \
+        for p in $pids; do wait $p || rc=1; done; \
+        [ $rc -eq 0 ]; } \
+    && n=0 && for t in "$@"; do \
+        n=$((n+1)); echo "compare: oracle $t" \
+        && [ "$(ls /go-out | wc -l)" -eq "$(ls /rust-out-$n | wc -l)" ] \
+        && { diff -rq /go-out /rust-out-$n >/tmp/diff.txt || { echo "oracle $t differs"; head -60 /tmp/diff.txt; wc -l /tmp/diff.txt; diff -r /go-out /rust-out-$n | head -120; sh tests/parity/explain.sh; exit 1; }; } \
+        && rm -rf /rust-out-$n || exit 1; \
     done
 # cadmusdump: the same flags on the same model path, byte for byte.
 RUN --mount=type=cache,id=cadmus-rs-registry,target=/usr/local/cargo/registry --mount=type=cache,id=cadmus-rs-target-parity,target=/src/target \
@@ -139,7 +152,7 @@ RUN --mount=type=cache,id=cadmus-rs-registry,target=/usr/local/cargo/registry --
 # run on both sides to be comparable.
 FROM go-oracle AS go-run-arm64
 COPY --from=model /eng.traineddata /model/eng.traineddata
-RUN --mount=type=bind,from=go-run,source=/inputs,target=/inputs,rw \
+RUN --mount=type=bind,from=go-inputs,source=/inputs,target=/inputs,rw \
     mkdir /inputs-arm64 && cd /inputs \
     && cp vec-*.nn mut-float-*.mut golden-gray.pgm rnd-000?.pgm /inputs-arm64/ \
     && cp $(ls line-*.pgm | grep -v '~' | head -2) /inputs-arm64/ \
@@ -255,9 +268,21 @@ RUN --mount=type=cache,id=cadmus-rs-registry,target=/usr/local/cargo/registry --
 # outputs (text, words, confidences, the activations' hash) must be byte-identical
 # (tests/quality/gate.sh): with 1 thread, the default threads and, on a CPU with AVX-512, the
 # x86-64-v4 build. No secrets: every input is public.
+#
+# The line cutter, built from its own manifest and lockfile only (tiff-rs, and through it jpeg-rs
+# and deflate-rs, are public git dependencies).
+FROM toolchain AS quality-labels
+COPY tests/quality/labels /labels
+RUN cd /labels && cargo build --locked --release \
+    && cp target/release/cadmus-quality-labels /usr/local/bin/labels \
+    && cd / && rm -rf /labels /usr/local/cargo/git /usr/local/cargo/registry
+
 # The slides: https://openslide.cs.cmu.edu/download/openslide-testdata/, each checked against the
-# SHA-256 in that directory's index.json.
+# SHA-256 in that directory's index.json. They are cut in the same RUN and then deleted, so the
+# cached layer holds /cut (the crops and labels.log) and not the slides. A failed cut leaves
+# /cut/labels.failed, and gate.sh turns that into status 2, with the report still uploaded.
 FROM toolchain AS quality-data
+COPY --from=quality-labels /usr/local/bin/labels /usr/local/bin/labels
 RUN mkdir /data && cd /data && base=https://openslide.cs.cmu.edu/download/openslide-testdata \
     && for e in \
          ed92d5a9f2e86df67640d6f92ce3e231419ce127131697fbbce42ad5e002c8a7:Aperio/CMU-1-Small-Region.svs \
@@ -271,36 +296,34 @@ RUN mkdir /data && cd /data && base=https://openslide.cs.cmu.edu/download/opensl
          6a743d3bbf721a63f1fc2920f41ddcca43571346665114c6827e63efe034a0b0:Philips-TIFF/Philips-4.tiff \
          2eb05cd8f628c36408c3fde09beeeebaaae90181c4f840d5475ec7594bdcbbb6:Ventana/Ventana-1.bif; do \
          sum=${e%%:*} p=${e#*:} && mkdir -p "$(dirname "$p")" \
-         && curl -fsSL --retry 3 -o "$p" "$base/$p" && echo "$sum  $p" | sha256sum -c - || exit 1; \
-       done
+         && curl -fsSL --connect-timeout 15 --retry 3 -o "$p" "$base/$p" && echo "$sum  $p" | sha256sum -c - || exit 1; \
+       done \
+    && mkdir -p /cut/crops \
+    && { labels /cut/crops \
+           /data/Aperio/CMU-1-Small-Region.svs /data/Aperio/CMU-1.svs /data/Aperio/CMU-1-JP2K-33005.svs \
+           /data/Aperio/JP2K-33003-1.svs /data/Hamamatsu/CMU-1.ndpi /data/Leica/Leica-1.scn \
+           /data/Leica/Leica-Fluorescence-1.scn /data/Generic-TIFF/CMU-1.tiff \
+           /data/Philips-TIFF/Philips-4.tiff /data/Ventana/Ventana-1.bif >/cut/labels.log \
+         || touch /cut/labels.failed; } \
+    && cd / && rm -rf /data
 
-# The line cutter, built from its own manifest and lockfile only (tiff-rs, and through it jpeg-rs
-# and deflate-rs, are public git dependencies).
-FROM toolchain AS quality-labels
-COPY tests/quality/labels /labels
-RUN cd /labels && cargo build --locked --release \
-    && cp target/release/cadmus-quality-labels /usr/local/bin/labels \
-    && cd / && rm -rf /labels /usr/local/cargo/git /usr/local/cargo/registry
-
-# One RUN: the slides are a bind mount of quality-data, and the crops and outputs are deleted at the
+# One RUN: the crops are a bind mount of quality-data, and the copy and outputs are deleted at the
 # end, so the layer holds only /report. The x86-64-v4 run is added only on a CPU with AVX-512.
+# gate.sh takes the slide names for the report only.
 FROM src AS quality
-COPY --from=quality-labels /usr/local/bin/labels /usr/local/bin/labels
 COPY --from=go-oracle /out/oracle /usr/local/bin/oracle
 COPY --from=model /eng.traineddata /model/eng.traineddata
 RUN --mount=type=cache,id=cadmus-rs-registry,target=/usr/local/cargo/registry \
     --mount=type=cache,id=cadmus-rs-target-quality,sharing=locked,target=/src/target \
-    --mount=type=bind,from=quality-data,source=/data,target=/data \
+    --mount=type=bind,from=quality-data,source=/cut,target=/cut \
     find src examples tests -type f -exec touch {} + \
     && cargo build --locked --release --example oracle \
     && RUSTFLAGS="-C target-cpu=x86-64-v4 -C target-feature=+false-deps-tzcnt,+false-deps-bls" CARGO_TARGET_DIR=target/v4 \
        cargo build --locked --release --example oracle \
     && if grep -qw avx512bw /proc/cpuinfo; then export RS_V4=target/v4/release/examples/oracle; fi \
     && sh tests/quality/gate.sh target/release/examples/oracle /model/eng.traineddata /report \
-       /data/Aperio/CMU-1-Small-Region.svs /data/Aperio/CMU-1.svs /data/Aperio/CMU-1-JP2K-33005.svs \
-       /data/Aperio/JP2K-33003-1.svs /data/Hamamatsu/CMU-1.ndpi /data/Leica/Leica-1.scn \
-       /data/Leica/Leica-Fluorescence-1.scn /data/Generic-TIFF/CMU-1.tiff \
-       /data/Philips-TIFF/Philips-4.tiff /data/Ventana/Ventana-1.bif \
+       CMU-1-Small-Region.svs CMU-1.svs CMU-1-JP2K-33005.svs JP2K-33003-1.svs CMU-1.ndpi Leica-1.scn \
+       Leica-Fluorescence-1.scn CMU-1.tiff Philips-4.tiff Ventana-1.bif \
     && cat /report/summary.md | head -40
 
 FROM scratch AS quality-report

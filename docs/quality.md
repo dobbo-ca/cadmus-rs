@@ -8,7 +8,8 @@ every push after that); it is not a required check, and it never cancels a run t
 ```
  OpenSlide public test slides (quality-data stage of .github/ci/Dockerfile)
         |
- labels /crops <slides>        tests/quality/labels: tiff-rs + jpeg-rs decode, line cut, once
+ labels /cut/crops <slides>    tests/quality/labels: tiff-rs + jpeg-rs decode, line cut, once;
+        |                      the slides are then deleted, so the cached layer holds the crops
         |               \
  Go oracle /crops /go-out   examples/oracle.rs: 1 thread, default threads, x86-64-v4 build
         \               /

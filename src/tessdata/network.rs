@@ -692,7 +692,7 @@ fn read_float64_matrix(r: &mut Reader, budget: &Budget) -> Result<Matrix, Error>
 }
 
 /// `ceil_log2` from src/lstm/lstm.cpp.
-fn ceil_log2(n: u32) -> u32 {
+pub(super) fn ceil_log2(n: u32) -> u32 {
     if n == 0 {
         return 0;
     }
@@ -800,11 +800,6 @@ impl Layer {
         }
         Ok(())
     }
-}
-
-#[cfg(test)]
-pub(super) fn ceil_log2_for_test(n: u32) -> u32 {
-    ceil_log2(n)
 }
 
 /// Go's `%f` of a float: six decimals, and `+Inf` and `-Inf` where Rust prints `inf`.
