@@ -262,10 +262,7 @@ fn real_model_reads_a_page() {
                 let mid = (w.bounds.min.x + w.bounds.max.x) / 2;
                 let off = shift(mid, tan, W as f64 / 2.0);
                 let y = (w.bounds.min.y + w.bounds.max.y) / 2 - off;
-                assert!(
-                    y >= b.min.y && y <= b.max.y,
-                    "{name}: {w:?} is off {b:?}"
-                );
+                assert!(y >= b.min.y && y <= b.max.y, "{name}: {w:?} is off {b:?}");
             }
         }
     }
