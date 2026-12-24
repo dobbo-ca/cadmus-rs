@@ -390,9 +390,9 @@ fn find_lines(
     budget.release(rest_bytes);
     // By row, then left to right: boxes are of one row if each holds the other's centre.
     lines.sort_unstable_by_key(|r| (r.min.y + r.max.y, r.min.x));
-    for row in lines.chunk_by_mut(|a, b| {
-        b.min.y + b.max.y < 2 * a.max.y && a.min.y + a.max.y > 2 * b.min.y
-    }) {
+    for row in lines
+        .chunk_by_mut(|a, b| b.min.y + b.max.y < 2 * a.max.y && a.min.y + a.max.y > 2 * b.min.y)
+    {
         row.sort_unstable_by_key(|r| r.min.x);
     }
     Ok(lines)
