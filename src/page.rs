@@ -324,7 +324,7 @@ fn find_lines(
 
         // Merge segments side by side that overlap by a third of the shorter one.
         segs.sort_unstable_by_key(|s| s.r.min.y);
-        let mut kept = 0;
+        let mut kept = 0usize;
         for i in 0..segs.len() {
             check_cancel(cancel)?;
             let mut s = segs[i];
