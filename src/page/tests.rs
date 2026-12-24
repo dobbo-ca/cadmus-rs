@@ -232,7 +232,7 @@ fn find_lines_keeps_rows_apart_beside_larger_text() {
 
 #[test]
 fn find_lines_joins_a_row_cut_at_dashes() {
-    let word = |x0| (0..5).map(move |i| solid(x0 + 20 * i, 100, 15, 22));
+    let word = |x0: isize| (0..5).map(move |i| solid(x0 + 20 * i, 100, 15, 22));
     let mut comps: Vec<Component> = word(200).chain(word(384)).collect();
     comps.extend([solid(320, 109, 14, 3), solid(345, 109, 14, 3)]);
     assert_eq!(
