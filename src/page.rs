@@ -1,7 +1,8 @@
 //! Page-level OCR: find the text lines of a page, crop each one and recognize it.
 //!
 //! Lines are clusters of the connected components of the Otsu binarization, so the rules of a
-//! form do not join them as they would in a projection profile. Skew is taken out by shearing
+//! form do not join them as they would in a projection profile, and are cut at wide gaps, so that
+//! columns stay apart. Skew is taken out by shearing
 //! each crop column by column; the network sees the original gray.
 
 use crate::imaging::{
@@ -23,7 +24,9 @@ const SEED: u64 = 1;
 impl Recognizer {
     /// The text lines of a page (8bpp grey), top to bottom, with boxes in page pixels and
     /// confidences from 0 to 100. A blank page gives an empty vec. Skew up to 5 degrees is
-    /// corrected. Columns side by side are read as one line.
+    /// corrected. Text side by side with a gap wider than about twice its height (columns, a form's
+    /// label and value) gives separate lines, ordered by row. A line too wide for `limits` once
+    /// scaled to the network's height is left out.
     ///
     /// Every line is read from the same state of the recognizer's random generator, which is
     /// shared: give each worker thread its own `Recognizer`.
@@ -49,24 +52,32 @@ impl Recognizer {
         if page.width == 0 || page.height == 0 {
             return Ok(lines);
         }
+        // One pool for every stage and line: the calls below each make their own ledger.
+        let limits = &Limits {
+            pool: Budget::new(limits).pool().cloned(),
+            ..limits.clone()
+        };
         let budget = Budget::new(limits);
         let bin = otsu(page, limits, cancel)?;
         budget.charge(bin.pix.len())?;
         let comps = conn_comp(&bin, 8, &left(&budget), cancel)?;
         let comps_bytes = comps.capacity() * size_of::<Component>();
         budget.charge(comps_bytes)?;
-        // The skew search holds 8 bytes per ink pixel, and a mostly dark page has no text
-        // lines to measure.
+        // The skew search holds 8 bytes per ink pixel, so a mostly dark page (a scanner border,
+        // a photo) is measured on the bottom edges of its components instead.
         let ink: usize = comps.iter().map(|c| c.pixels).sum();
         let tan = if ink <= page.width * page.height / 4 {
             skew_angle(&bin, &left(&budget), cancel)?.tan()
         } else {
-            0.0
+            let base = baselines(&comps, page.width, page.height, &budget, cancel)?;
+            let angle = skew_angle(&base, &left(&budget), cancel)?;
+            base.free_in(&budget);
+            angle.tan()
         };
         bin.free_in(&budget);
 
         let xc = page.width as f64 / 2.0;
-        let bands = find_lines(&comps, tan, xc, &budget)?;
+        let bands = find_lines(&comps, tan, xc, &budget, cancel)?;
         drop(comps);
         budget.release(comps_bytes);
 
@@ -83,7 +94,16 @@ impl Recognizer {
             );
             // Too narrow for the network once scaled to its input height.
             let scaled = (rect.dx() as usize).saturating_mul(self.net.input_height);
-            if scaled < (self.net.x_scale + 1).saturating_mul(rect.dy() as usize) {
+            let narrowest = self.net.x_scale.saturating_add(1);
+            if scaled < narrowest.saturating_mul(rect.dy() as usize) {
+                continue;
+            }
+            // Too wide for the limits once scaled: one such line must not cost the others.
+            let scaled_width = scaled / rect.dy() as usize;
+            if limits
+                .check_plane(scaled_width, self.net.input_height)
+                .is_err()
+            {
                 continue;
             }
             let ws_hold = budget.hold(ws.bytes())?;
@@ -155,9 +175,56 @@ fn union(a: Rect, b: Rect) -> Rect {
     }
 }
 
+/// Components looked back over, or around, for the segment another belongs to.
+// ponytail: a fixed window keeps a page of specks linear; index by row if pages with dozens of
+// columns show split lines.
+const WINDOW: usize = 64;
+
+/// A piece of a line: its box, its tallest component and the widest gap it reaches across.
+#[derive(Clone, Copy)]
+struct Seg {
+    r: Rect,
+    tallest: isize,
+    reach: isize,
+}
+
+/// The space between two boxes side by side; negative if they share columns.
+fn gap(a: Rect, b: Rect) -> isize {
+    (b.min.x - a.max.x).max(a.min.x - b.max.x)
+}
+
+/// Heights too different for one line, as a drop cap and the text beside it: the taller is over
+/// three times the text height and over two and a half times the other.
+fn apart(a: isize, b: isize, median: isize) -> bool {
+    a.max(b) > 3 * median && 2 * a.max(b) > 5 * a.min(b)
+}
+
+/// The median height of the boxes that are not dots or noise.
+fn median_height(boxes: impl Iterator<Item = Rect>) -> Option<isize> {
+    let mut heights = [0usize; MAX_HEIGHT + 1];
+    for r in boxes {
+        if r.dy() as usize >= MIN_HEIGHT {
+            heights[r.dy() as usize] += 1;
+        }
+    }
+    let total: usize = heights.iter().sum();
+    let mut seen = 0;
+    let median = heights.iter().position(|&n| {
+        seen += n;
+        total > 0 && seen * 2 >= total
+    });
+    median.map(|m| m as isize)
+}
+
 /// Line boxes (ink, not padded) in skew-corrected rows, top to bottom. The boxes stay charged
 /// to `budget`.
-fn find_lines(comps: &[Component], tan: f64, xc: f64, budget: &Budget) -> Result<Vec<Rect>, Error> {
+fn find_lines(
+    comps: &[Component],
+    tan: f64,
+    xc: f64,
+    budget: &Budget,
+    cancel: &AtomicBool,
+) -> Result<Vec<Rect>, Error> {
     // A text-like component's box, moved to skew-corrected rows.
     let text = |c: &Component| {
         let b = c.bounds;
@@ -171,96 +238,166 @@ fn find_lines(comps: &[Component], tan: f64, xc: f64, budget: &Budget) -> Result
         let off = shift((b.min.x + b.max.x) / 2, tan, xc);
         Some(Rect::new(b.min.x, b.min.y - off, b.max.x, b.max.y - off))
     };
-
-    // The text height: the median of the components that are not dots or noise.
-    let mut heights = [0usize; MAX_HEIGHT + 1];
-    for r in comps.iter().filter_map(text) {
-        if r.dy() as usize >= MIN_HEIGHT {
-            heights[r.dy() as usize] += 1;
-        }
-    }
-    let total: usize = heights.iter().sum();
-    if total == 0 {
+    let Some(page_median) = median_height(comps.iter().filter_map(text)) else {
         return Ok(Vec::new());
-    }
-    let mut seen = 0;
-    let median = heights
-        .iter()
-        .position(|&n| {
-            seen += n;
-            seen * 2 >= total
-        })
-        .unwrap_or(MIN_HEIGHT);
-    let is_core = |r: &Rect| r.dy() as usize * 2 >= median;
+    };
 
-    let mut core = Vec::new();
-    for r in comps.iter().filter_map(text).filter(is_core) {
-        budget.push(&mut core, r)?;
+    let mut rest = Vec::new();
+    for c in comps {
+        check_cancel(cancel)?;
+        // Against the text height: a vertical rule, or the sparse frame of a box or a table.
+        let (w, h) = (c.bounds.dx(), c.bounds.dy());
+        let big = h > 2 * page_median;
+        let rule = big && w * 12 < h;
+        let frame = big && w > 2 * h && c.pixels.saturating_mul(4) < w.saturating_mul(h) as usize;
+        if rule || frame {
+            continue;
+        }
+        if let Some(r) = text(c) {
+            budget.push(&mut rest, r)?;
+        }
     }
-    core.sort_unstable_by_key(|r: &Rect| (r.min.y + r.max.y, r.min.x));
 
-    // Cluster by centre. The threshold follows the height, so headings work.
-    let mut bands: Vec<Rect> = Vec::new();
-    let (mut centres, mut tall, mut n) = (0f64, 0f64, 0f64);
-    for &r in &core {
-        let (c, h) = ((r.min.y + r.max.y) as f64 / 2.0, r.dy() as f64);
-        match bands.last_mut() {
-            Some(b) if (c - centres / n).abs() <= 0.4 * h.max(tall / n) => {
-                *b = union(*b, r);
+    // Each pass takes the text of one size; what is much smaller and not part of it is left for
+    // the next. The median at least halves each time, so there are only a few passes.
+    let mut lines: Vec<Rect> = Vec::new();
+    while let Some(median) = median_height(rest.iter().copied()) {
+        let is_core = |r: &Rect| r.dy() * 2 >= median;
+        let mut core = Vec::new();
+        for &r in rest.iter().filter(|r| is_core(r)) {
+            budget.push(&mut core, r)?;
+        }
+        rest.retain(|r| !is_core(r));
+        core.sort_unstable_by_key(|r: &Rect| (r.min.y + r.max.y, r.min.x));
+
+        // Cluster by centre, then cut each cluster at wide gaps, so that columns stay apart.
+        // The thresholds follow the height, so headings work.
+        let mut segs: Vec<Seg> = Vec::new();
+        let mut start = 0;
+        while start < core.len() {
+            check_cancel(cancel)?;
+            let (mut centres, mut tall, mut n, mut tallest) = (0f64, 0f64, 0f64, 0);
+            let mut end = start;
+            while let Some(&r) = core.get(end) {
+                let (c, h) = ((r.min.y + r.max.y) as f64 / 2.0, r.dy() as f64);
+                if end > start
+                    && ((c - centres / n).abs() > 0.4 * h.max(tall / n)
+                        || apart(r.dy(), tallest, median))
+                {
+                    break;
+                }
                 (centres, tall, n) = (centres + c, tall + h, n + 1.0);
+                tallest = tallest.max(r.dy());
+                end += 1;
             }
-            _ => {
-                budget.push(&mut bands, r)?;
-                (centres, tall, n) = (c, h, 1.0);
+            let reach = (2.0 * tall / n) as isize;
+            let row = &mut core[start..end];
+            row.sort_unstable_by_key(|r| r.min.x);
+            let seg = |r: Rect| Seg {
+                r,
+                tallest: r.dy(),
+                reach,
+            };
+            let mut cur = seg(row[0]);
+            for &r in &row[1..] {
+                if r.min.x - cur.r.max.x > reach {
+                    budget.push(&mut segs, cur)?;
+                    cur = seg(r);
+                } else {
+                    cur.r = union(cur.r, r);
+                    cur.tallest = cur.tallest.max(r.dy());
+                }
             }
+            budget.push(&mut segs, cur)?;
+            start = end;
         }
-    }
-    let core_bytes = core.capacity() * size_of::<Rect>();
-    drop(core);
-    budget.release(core_bytes);
+        let core_bytes = core.capacity() * size_of::<Rect>();
+        drop(core);
+        budget.release(core_bytes);
 
-    // Merge bands that overlap by a third of the shorter one.
-    bands.sort_unstable_by_key(|r| r.min.y);
-    let mut kept = 0;
-    for i in 0..bands.len() {
-        let mut r = bands[i];
-        while kept > 0 {
-            let above: Rect = bands[kept - 1];
-            let overlap = above.max.y.min(r.max.y) - above.min.y.max(r.min.y);
-            if overlap * 3 < above.dy().min(r.dy()) {
-                break;
+        // Merge segments side by side that overlap by a third of the shorter one.
+        segs.sort_unstable_by_key(|s| s.r.min.y);
+        let mut kept = 0;
+        for i in 0..segs.len() {
+            check_cancel(cancel)?;
+            let mut s = segs[i];
+            while let Some(j) = (kept.saturating_sub(WINDOW)..kept).rev().find(|&j| {
+                let a = segs[j];
+                let overlap = a.r.max.y.min(s.r.max.y) - a.r.min.y.max(s.r.min.y);
+                overlap * 3 >= a.r.dy().min(s.r.dy())
+                    && gap(a.r, s.r) <= a.reach.max(s.reach)
+                    && !apart(a.tallest, s.tallest, median)
+            }) {
+                let a = segs[j];
+                s = Seg {
+                    r: union(a.r, s.r),
+                    tallest: a.tallest.max(s.tallest),
+                    reach: a.reach.max(s.reach),
+                };
+                segs.copy_within(j + 1..kept, j);
+                kept -= 1;
             }
-            r = union(above, r);
-            kept -= 1;
+            segs[kept] = s;
+            kept += 1;
         }
-        bands[kept] = r;
-        kept += 1;
-    }
-    bands.truncate(kept);
+        segs.truncate(kept);
+        segs.sort_unstable_by_key(|s| s.r.min.y);
 
-    // Dots, commas and accents join the nearest band they are within a quarter height of.
-    let mut lines = Vec::new();
-    budget.reserve(&mut lines, bands.len())?;
-    lines.extend_from_slice(&bands);
-    for r in comps.iter().filter_map(text).filter(|r| !is_core(r)) {
-        // Twice the centre, to stay in integers.
-        let c = r.min.y + r.max.y;
-        let i = bands.partition_point(|b| b.min.y * 2 <= c);
-        let near = (i.saturating_sub(2)..bands.len().min(i + 2))
-            .filter(|&j| {
-                let b = bands[j];
-                let slack = b.dy() / 4;
-                c >= 2 * (b.min.y - slack) && c <= 2 * (b.max.y + slack)
-            })
-            .min_by_key(|&j| (bands[j].min.y + bands[j].max.y - c).abs());
-        if let Some(j) = near {
-            lines[j] = union(lines[j], r);
-        }
+        // Dots, commas and accents join the nearest segment they are within a quarter height of.
+        let base = lines.len();
+        budget.reserve(&mut lines, segs.len())?;
+        lines.extend(segs.iter().map(|s| s.r));
+        rest.retain(|&r| {
+            // Twice the centre, to stay in integers.
+            let c = r.min.y + r.max.y;
+            let i = segs.partition_point(|s| s.r.min.y * 2 <= c);
+            let near = (i.saturating_sub(WINDOW / 2)..segs.len().min(i + WINDOW / 2))
+                .filter(|&j| {
+                    let s = segs[j];
+                    let slack = s.r.dy() / 4;
+                    c >= 2 * (s.r.min.y - slack)
+                        && c <= 2 * (s.r.max.y + slack)
+                        && gap(s.r, r) <= s.reach
+                })
+                .min_by_key(|&j| (segs[j].r.min.y + segs[j].r.max.y - c).abs());
+            if let Some(j) = near {
+                lines[base + j] = union(lines[base + j], r);
+            }
+            near.is_none()
+        });
+        check_cancel(cancel)?;
+        let seg_bytes = segs.capacity() * size_of::<Seg>();
+        drop(segs);
+        budget.release(seg_bytes);
     }
-    let band_bytes = bands.capacity() * size_of::<Rect>();
-    drop(bands);
-    budget.release(band_bytes);
+    let rest_bytes = rest.capacity() * size_of::<Rect>();
+    drop(rest);
+    budget.release(rest_bytes);
+    lines.sort_unstable_by_key(|r| (r.min.y + r.max.y, r.min.x));
     Ok(lines)
+}
+
+/// The bottom edge of every component of text size, as a 1bpp page: what the skew is measured
+/// on when the page itself is mostly dark. The pixels stay charged to `budget`.
+fn baselines(
+    comps: &[Component],
+    width: usize,
+    height: usize,
+    budget: &Budget,
+    cancel: &AtomicBool,
+) -> Result<Bitmap, Error> {
+    let mut out = Bitmap::new_in(width, height, 1, budget)?;
+    for c in comps {
+        check_cancel(cancel)?;
+        let b = c.bounds;
+        let (w, h) = (b.dx() as usize, b.dy() as usize);
+        if (MIN_HEIGHT..=MAX_HEIGHT).contains(&h) && w <= h * 20 {
+            for x in b.min.x..b.max.x {
+                out.set(x as usize, b.max.y as usize - 1, 1);
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// The gray crop of `line`, a box in skew-corrected rows: column `x` is read at the row plus
