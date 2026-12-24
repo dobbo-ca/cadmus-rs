@@ -231,6 +231,14 @@ fn find_lines_keeps_rows_apart_beside_larger_text() {
 }
 
 #[test]
+fn find_lines_joins_a_row_cut_at_dashes() {
+    let word = |x0| (0..5).map(move |i| solid(x0 + 20 * i, 100, 15, 22));
+    let mut comps: Vec<Component> = word(200).chain(word(384)).collect();
+    comps.extend([solid(320, 109, 14, 3), solid(345, 109, 14, 3)]);
+    assert_eq!(lines_of(&comps, 0.0, 300.0), [Rect::new(200, 100, 479, 122)]);
+}
+
+#[test]
 fn find_lines_honours_cancel() {
     let budget = Budget::new(&lim());
     let got = find_lines(&two_rows(), 0.0, 300.0, &budget, &AtomicBool::new(true));
