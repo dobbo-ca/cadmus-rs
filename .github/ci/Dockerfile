@@ -281,52 +281,6 @@ RUN --mount=type=cache,id=cadmus-rs-registry,target=/usr/local/cargo/registry --
     && RUSTFLAGS="-C target-cpu=x86-64-v4 -C target-feature=+false-deps-tzcnt,+false-deps-bls" cargo build --locked --release --example bench \
     && cp target/release/examples/bench /usr/local/bin/bench-v4
 
-# PGO and BOLT (pgo.yml, dispatch only; docs/performance.md): cargo-pgo builds the bench example
-# instrumented, trains it on the bench inputs, rebuilds it with the profile, and, when BOLT is
-# installed, once more through BOLT. The tools are installed before `COPY . .`, so a new commit
-# does not install them again. BOLT comes from apt.llvm.org (bookworm has none of its own); if the
-# repository or the package is missing the image still builds and the job reports PGO only.
-FROM toolchain AS pgo-tools
-RUN (rustup component add llvm-tools || rustup component add llvm-tools-preview) \
-    && cargo install cargo-pgo --locked
-RUN apt-get update && apt-get install -y --no-install-recommends wget gnupg \
-    && { wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key | gpg --dearmor -o /usr/share/keyrings/llvm.gpg \
-         && echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] http://apt.llvm.org/bookworm/ llvm-toolchain-bookworm-19 main" > /etc/apt/sources.list.d/llvm.list \
-         && apt-get update && apt-get install -y --no-install-recommends bolt-19 libbolt-19-dev \
-         && ln -s /usr/lib/llvm-19/bin/llvm-bolt /usr/local/bin/llvm-bolt \
-         && ln -s /usr/lib/llvm-19/bin/merge-fdata /usr/local/bin/merge-fdata \
-         && ln -s "$(find /usr/lib/llvm-19 -name libbolt_rt_instr.a | head -n 1)" /usr/local/lib/libbolt_rt_instr.a \
-         && test -s /usr/local/lib/libbolt_rt_instr.a; } \
-    || echo "BOLT is not available: the PGO job reports PGO only"; \
-    rm -rf /var/lib/apt/lists/*
-
-# bench (default build), bench-pgo and, when BOLT worked, bench-bolt (PGO then BOLT), all in
-# /usr/local/bin with the Go oracle; tests/parity/pgo.sh times them. The profiles of an earlier run
-# stay in the cache mount, so they are deleted first. The training runs the bench with 1 thread and
-# with the default threads, so both paths are in the PGO profile; the BOLT profile is trained on 1
-# thread only.
-FROM pgo-tools AS pgo
-COPY . .
-COPY --from=go-oracle /out/oracle /usr/local/bin/oracle
-COPY --from=model /eng.traineddata /src/tests/data/eng.traineddata
-RUN --mount=type=cache,id=cadmus-rs-registry,target=/usr/local/cargo/registry --mount=type=cache,id=cadmus-rs-target-pgo,sharing=locked,target=/src/target \
-    find src examples tests -type f -exec touch {} + \
-    && rm -rf target/pgo-profiles target/bolt-profiles && find target -name 'bench-bolt-*' -delete \
-    && host=$(rustc -vV | sed -n 's/^host: //p') && bin=target/$host/release/examples/bench \
-    && M=tests/data/eng.traineddata \
-    && cargo build --locked --release --example bench && cp target/release/examples/bench /usr/local/bin/bench \
-    && cargo pgo build -- --locked --example bench \
-    && cargo pgo run -- --locked --example bench -- $M tests/data 1 \
-    && cargo pgo run -- --locked --example bench -- $M tests/data \
-    && cargo pgo optimize build -- --locked --example bench && cp $bin /usr/local/bin/bench-pgo \
-    && if command -v llvm-bolt >/dev/null && command -v merge-fdata >/dev/null; then \
-         { cargo pgo bolt build --with-pgo -- --locked --example bench \
-           && "$(dirname $bin)/bench-bolt-instrumented" $M tests/data 1 >/dev/null \
-           && cargo pgo bolt optimize --with-pgo -- --locked --example bench \
-           && cp "$(find target -type f -name 'bench-bolt-optimized' | head -n 1)" /usr/local/bin/bench-bolt; } \
-         || echo "BOLT failed: the job reports PGO only"; \
-       else echo "no BOLT: the job reports PGO only"; fi
-
 # Real-file OCR gate (quality.yml; docs/quality.md). The label, macro and thumbnail pages of the
 # OpenSlide public test slides are decoded with tiff-rs (and jpeg-rs) and cut into text-line crops
 # once (tests/quality/labels); the Go oracle and examples/oracle.rs then run the same crops and their

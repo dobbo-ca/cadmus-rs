@@ -42,7 +42,7 @@ noise elsewhere; the recognizer classes are about 5% slower with v4.
 
 ## PGO and BOLT
 
-`pgo.yml` on an AMD Ryzen 7 9800X3D, Rust ms per class, the
+A past measurement (the workflow that made it is no longer in this repository; Git history has it) on an AMD Ryzen 7 9800X3D, Rust ms per class, the
 change against the default build ([performance.md](performance.md) says how it trains):
 
 | class | default threads: default | PGO | PGO + BOLT | 1 thread: default | PGO | PGO + BOLT |
@@ -57,7 +57,7 @@ change against the default build ([performance.md](performance.md) says how it t
 | rotate | 0.381 | 0.394 (+3.4%) | 0.371 (-2.6%) | 1.90 | 2.52 (+32.7%) | 2.49 (+31.1%) |
 | otsu | 0.173 | 0.207 (+19.7%) | 0.202 (+16.8%) | 1.008 | 1.110 (+10.1%) | 0.974 (-3.4%) |
 
-The other imaging classes change by -14% to +13% (`scale_0.5` +12.7% with PGO at default threads); the full tables are in the run's job summary.
+The other imaging classes change by -14% to +13% (`scale_0.5` +12.7% with PGO at default threads).
 
 Result: for a recognizer worker PGO (with or without BOLT) gains about 1 to 2%, close to the
 runner noise; the LSTM matrix loop is the limit and the profile does not change it. On the imaging
