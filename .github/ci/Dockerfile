@@ -4,7 +4,9 @@
 # commit that does not touch a manifest or a lockfile does not fetch again. The fuzz crate
 # (libfuzzer-sys, and rayon through the library) has its own `cargo fetch` layer in `fuzz-tools`.
 # Every tool is installed in a stage before `COPY . .`, so a new commit does not install it again.
-FROM rust:1.99.1-bookworm AS toolchain
+FROM rust:1.100.1-bookworm AS toolchain
+# Docker Hub has no rust:1.101 image yet, so rustup installs the compiler.
+RUN rustup toolchain install 1.101.0 --profile minimal -c rustfmt,clippy && rustup default 1.101.0
 RUN rustup component add rustfmt clippy && rustup target add aarch64-unknown-linux-gnu
 WORKDIR /src
 
@@ -21,7 +23,7 @@ COPY . .
 # The models, for the stages that must not skip without them: a failed fetch or a wrong hash fails
 # the build. /eng.traineddata is the tessdata_best eng model; /fast holds the tessdata_fast (int8)
 # models of eng and fra and, as *_best, the tessdata_best ones they are compared with.
-FROM rust:1.99.1-bookworm AS model
+FROM rust:1.100.1-bookworm AS model
 RUN curl -fsSL --retry 3 -o /eng.traineddata https://github.com/tesseract-ocr/tessdata_best/raw/4.1.0/eng.traineddata \
     && echo "8280aed0782fe27257a68ea10fe7ef324ca0f8d85bd2fd145d1c2b560bcb66ba  /eng.traineddata" | sha256sum -c -
 RUN mkdir /fast && cp /eng.traineddata /fast/eng_best.traineddata \
