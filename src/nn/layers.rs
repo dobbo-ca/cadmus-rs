@@ -3,7 +3,7 @@
 //! `fullyconnected.cpp` and `lstm.cpp` of Tesseract OCR (Apache-2.0, see NOTICE).
 
 use super::{
-    Matrix, Rand, Scratch, StrideMap, Tensor, logistic_in_place, softmax_in_place, tanh,
+    Matrix, Rand, Scratch, StrideMap, Tensor, logistic_in_place, quantize, softmax_in_place, tanh,
     tanh_in_place,
 };
 use crate::imaging::check_cancel;
@@ -80,6 +80,26 @@ impl<'a> Ctx<'a> {
             Some(p) => p.f64s.give(v),
             None => {
                 let bytes = v.len() * std::mem::size_of::<f64>();
+                drop(v);
+                self.budget.release(bytes);
+            }
+        }
+    }
+
+    /// `n` zeros, from the pool if there is one.
+    fn i8s(&mut self, n: usize) -> Result<Vec<i8>, Error> {
+        match self.pool.as_deref_mut() {
+            Some(p) => p.i8s.take(self.budget, n, 0),
+            None => self.budget.vec(n, 0i8),
+        }
+    }
+
+    /// Gives `v` back to the pool, or frees it and returns its bytes to the budget.
+    fn free_i8(&mut self, v: Vec<i8>) {
+        match self.pool.as_deref_mut() {
+            Some(p) => p.i8s.give(v),
+            None => {
+                let bytes = v.len();
                 drop(v);
                 self.budget.release(bytes);
             }
@@ -175,11 +195,14 @@ impl Layer {
     }
 }
 
-/// `NT_INPUT`. `Input::Forward` is `*output = input`.
+/// `NT_INPUT`. `Input::Forward` is `*output = input`; for an int8 network the pixels are
+/// quantized here, as `NetworkIO::SetPixel` does when it stores them.
 #[derive(Debug)]
 pub struct Input {
     name: String,
     features: usize,
+    /// The network is int8.
+    pub(crate) int8: bool,
 }
 
 impl Input {
@@ -188,12 +211,19 @@ impl Input {
         Input {
             name: name.to_string(),
             features,
+            int8: false,
         }
     }
 
     fn forward(&self, input: &Tensor, cx: &mut Ctx) -> Result<Tensor, Error> {
         let mut out = cx.tensor(input.map, input.features)?;
         out.copy_data_from(input);
+        if self.int8 {
+            for v in &mut out.data {
+                // The factor is 128 (`INT8_MAX + 1`) here and 127 everywhere else.
+                *v = quantize(*v * 128.0);
+            }
+        }
         Ok(out)
     }
 }
@@ -493,6 +523,8 @@ pub struct Convolve {
     pub half_y: usize,
     pub ni: usize,
     pub rand: Arc<Rand>,
+    /// The network is int8.
+    pub(crate) int8: bool,
 }
 
 impl Convolve {
@@ -505,6 +537,7 @@ impl Convolve {
             half_y,
             ni,
             rand,
+            int8: false,
         }
     }
 
@@ -554,10 +587,14 @@ impl Convolve {
         Ok(out)
     }
 
-    /// `NetworkIO::Randomize` on the float path.
+    /// `NetworkIO::Randomize`.
     fn randomize(&self, dst: &mut [f32]) {
         for d in dst {
-            *d = self.rand.signed_rand(1.0) as f32;
+            *d = if self.int8 {
+                self.rand.signed_rand(127.0).round() as f32
+            } else {
+                self.rand.signed_rand(1.0) as f32
+            };
         }
     }
 }
@@ -634,6 +671,17 @@ impl FullyConnected {
         let per_band = steps.div_ceil(bands).max(1);
         let mut u = cx.f64s(bands * ni.max(1))?;
         let mut v = cx.f64s(bands * no.max(1))?;
+        let int_in = if self.w.is_int8() {
+            let mut q = cx.i8s(input.data.len())?;
+            for (d, x) in q.iter_mut().zip(&input.data) {
+                *d = *x as i8;
+            }
+            Some(q)
+        } else {
+            None
+        };
+        // A softmax's output is float in an int8 network too (`FullyConnected::Forward`).
+        let int_out = self.w.is_int8() && self.act != Activation::Softmax;
         let never = AtomicBool::new(false);
         let cancel = cx.cancel.unwrap_or(&never);
         // One band: the timesteps `first..` held in `data`.
@@ -641,11 +689,24 @@ impl FullyConnected {
             |first: usize, data: &mut [f32], u: &mut [f64], v: &mut [f64]| -> Result<(), Error> {
                 for (k, dst) in data.chunks_mut(no.max(1)).enumerate() {
                     check_cancel(cancel)?;
-                    input.read_time_step(first + k, &mut u[..ni]);
-                    self.w.dot_vector(&u[..ni], &mut v[..no])?;
+                    match &int_in {
+                        Some(q) => {
+                            let row = &q[(first + k) * ni..][..ni];
+                            self.w.dot_vector_i8(row, &mut v[..no])?;
+                        }
+                        None => {
+                            input.read_time_step(first + k, &mut u[..ni]);
+                            self.w.dot_vector(&u[..ni], &mut v[..no])?;
+                        }
+                    }
                     self.activate(&mut v[..no])?;
                     for (d, x) in dst.iter_mut().zip(v.iter()) {
                         *d = *x as f32;
+                    }
+                    if int_out {
+                        for d in dst.iter_mut() {
+                            *d = quantize(*d * 127.0);
+                        }
                     }
                 }
                 Ok(())
@@ -671,6 +732,9 @@ impl FullyConnected {
         }
         cx.free_f64(u);
         cx.free_f64(v);
+        if let Some(q) = int_in {
+            cx.free_i8(q);
+        }
         Ok(out)
     }
 
@@ -756,8 +820,8 @@ impl Lstm {
     /// # Errors
     ///
     /// `Error::Network` if a gate's input count is not `na` or its output count differs from the
-    /// `CI` gate's, if the layer is 2-D (`na == ni + 2 * ns`), or if `na != ni + ns` (a
-    /// softmax-feedback LSTM).
+    /// `CI` gate's, if some gates are int8 and some float, if the layer is 2-D
+    /// (`na == ni + 2 * ns`), or if `na != ni + ns` (a softmax-feedback LSTM).
     pub fn new(
         name: &str,
         ni: usize,
@@ -779,6 +843,12 @@ impl Lstm {
                     short(name),
                     m.outputs,
                     gates[GATE_CI].outputs
+                )));
+            }
+            if m.is_int8() != gates[GATE_CI].is_int8() {
+                return Err(Error::Network(format!(
+                    "lstm {} mixes int8 and float gates",
+                    short(name)
                 )));
             }
         }
@@ -848,10 +918,17 @@ impl Lstm {
             m
         };
         let mut out = cx.tensor(out_map, self.ns)?;
+        let int8 = self.gates[GATE_CI].is_int8();
 
         // source_ is a NetworkIO, so the recurrent output is narrowed to f32 before it is
-        // read back into the matvec. That rounding is inside the recurrence.
-        let mut source = cx.tensor(m, self.na)?;
+        // read back into the matvec. That rounding is inside the recurrence. An int8 network has
+        // one timestep of it, as the integers the int8 matvec reads.
+        let mut source = if int8 {
+            None
+        } else {
+            Some(cx.tensor(m, self.na)?)
+        };
+        let mut int_u = if int8 { Some(cx.i8s(self.na)?) } else { None };
 
         let mut u = cx.f64s(self.na)?;
         let mut gate = [
@@ -869,15 +946,28 @@ impl Lstm {
             for x in 0..m.width {
                 cx.check_cancel()?;
                 let t = m.t(y, x);
-                source.copy_time_step_part(t, 0, self.ni, input, t, 0)?;
-                source.write_time_step_part(t, self.ni, self.ns, &output)?;
-                source.read_time_step(t, &mut u);
+                if let Some(source) = &mut source {
+                    source.copy_time_step_part(t, 0, self.ni, input, t, 0)?;
+                    source.write_time_step_part(t, self.ni, self.ns, &output)?;
+                    source.read_time_step(t, &mut u);
+                }
+                if let Some(q) = &mut int_u {
+                    let recurrent = output.iter().map(|v| *v as i8);
+                    let layer_in = input.row(t).iter().map(|v| *v as i8);
+                    for (d, v) in q.iter_mut().zip(layer_in.chain(recurrent)) {
+                        *d = v;
+                    }
+                }
+                let dot = |g: usize, v: &mut [f64]| match &int_u {
+                    Some(q) => self.gates[g].dot_vector_i8(q, v),
+                    None => self.gates[g].dot_vector(&u, v),
+                };
 
-                self.gates[GATE_CI].dot_vector(&u, &mut gate[GATE_CI])?;
+                dot(GATE_CI, &mut gate[GATE_CI])?;
                 no_nan(&gate[GATE_CI])?;
                 tanh_in_place(&mut gate[GATE_CI]);
                 for g in [GATE_GI, GATE_GF1, GATE_GO] {
-                    self.gates[g].dot_vector(&u, &mut gate[g])?;
+                    dot(g, &mut gate[g])?;
                     no_nan(&gate[g])?;
                     logistic_in_place(&mut gate[g]);
                 }
@@ -891,6 +981,10 @@ impl Lstm {
                     state[i] = s;
                     no_nan(&[s])?;
                     output[i] = tanh(s) * gate[GATE_GO][i];
+                    if int8 {
+                        // The quantized value goes to the output and into the next gate input.
+                        output[i] = f64::from(quantize(output[i] as f32 * 127.0));
+                    }
                 }
 
                 if self.summary {
@@ -910,7 +1004,12 @@ impl Lstm {
                 }
             }
         }
-        cx.free(source);
+        if let Some(source) = source {
+            cx.free(source);
+        }
+        if let Some(q) = int_u {
+            cx.free_i8(q);
+        }
         cx.free_f64(u);
         for g in gate {
             cx.free_f64(g);

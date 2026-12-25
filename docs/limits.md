@@ -1,7 +1,8 @@
 # Resource limits
 
-The model is 15 MB on disk and its weights are held as `f64` in memory; `Limits::default()` is a
-1 GiB budget, and `tests/limits_peak.rs` measures what each call needs.
+The model is 15 MB on disk and its weights are held as `f64` in memory (an int8 model's as `i8`
+once it is loaded, as `f64` while it is parsed); `Limits::default()` is a 1 GiB budget, and
+`tests/limits_peak.rs` measures what each call needs.
 
 `Limits` is a plain struct with public fields and a `Default`. Every public entry point that
 allocates from a size the input controls takes `&Limits` (there is no unlimited call that builds

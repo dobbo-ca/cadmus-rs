@@ -12,6 +12,7 @@ on:
       - .github/ci/Dockerfile
       - .github/workflows/ci-cache.yml
       - tests/data/**
+      - tests/fast/**
       - tests/parity/go/**
       - tests/fuzz/Cargo.*
       - tests/quality/labels/**
@@ -28,11 +29,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: test, runner: ubuntu-24.04, target: deps }
+          - { name: test, runner: ubuntu-24.04, target: ci-warm }
           - { name: arm64, runner: ubuntu-24.04-arm, target: deps }
           - { name: parity, runner: ubuntu-24.04, target: go-run }
           - { name: fuzz-build, runner: ubuntu-24.04, target: fuzz-tools }
-          - { name: go-arm64-data, runner: ubuntu-24.04, target: go-arm64-data }
+          - { name: go-arm64-data, runner: ubuntu-24.04, target: go-run-arm64 }
           - { name: parity-arm64, runner: ubuntu-24.04-arm, target: deps }
           - { name: quality, runner: ubuntu-24.04, target: quality-data }
     runs-on: ${{ matrix.runner }}

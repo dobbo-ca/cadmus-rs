@@ -12,7 +12,8 @@ cadmus = { git = "https://github.com/dobbo-ca/cadmus-rs", rev = "<sha>" }
 ## Quick start
 
 Recognize a line of text: a binary PGM crop of one line in, text out (like `tesseract --psm 13`).
-The model is `eng.traineddata` from tessdata_best 4.1.0; it is not in the repository. Every call
+The model is `eng.traineddata` from tessdata_best 4.1.0; it is not in the repository. The int8
+models of tessdata_fast load the same way. Every call
 takes the `Limits` it must stay within; the long ones also take a cancel flag.
 
 ```rust,no_run

@@ -67,6 +67,28 @@ repository, as in Go); the `model` stage fails the build without it, so the pari
 skips the recognizer. `oracle -bench` and `examples/bench.rs` time the same model and corpus
 (`bench.yml`, `tests/parity/bench.sh`).
 
+## int8 models
+
+The Go library refuses the int8 models of tessdata_fast, so their reference is stock Tesseract. The
+`tesseract` stage of `.github/ci/Dockerfile` installs it from a pinned Debian snapshot (5.5.4;
+nothing links it) and `tests/fast/tesseract.sh` runs `tesseract --psm 13` with the tessdata_fast
+4.1.0 eng model on the 26 line images and with the fra model on the ten lines of
+`tests/fast/fra.txt`, rendered there. `fast_models_match_tesseract` (`src/recog/tests.rs`) holds the
+text to the limits of the tessdata_best tests: a mean character error rate of at most 0.01 with the
+beam search and 0.02 with the greedy decoder, per arm. It also prints the error rate of fast, best
+and Tesseract against the text the lines were rendered from.
+
+Tesseract 5.0 to 5.5.0 fill the convolution's taps outside the image from another random generator
+than 4.1, 5.5.1 and later, and than this crate, so the reference must not be one of them. Tesseract
+also reseeds the generator before every line, where `Recognizer` carries it on, so the activations at
+the borders can differ from the second line on.
+
+Rust against Rust: the `parity` job compares the oracle example's outputs with the int8 models on
+one thread, on the default threads and, on a CPU with AVX-512, built for x86-64-v4; `parity-arm64`
+compares the aarch64 outputs with the x86_64 ones on the h36 lines (`tests/fast/run.sh`). The
+quality gate adds a section on int8 against Tesseract to its report (`tests/fast/report.sh`), which
+is not a gate.
+
 ## Inputs and reports
 
 The input kind is the file extension; every report is text, written to `<name>.out`, or an error

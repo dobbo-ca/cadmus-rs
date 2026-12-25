@@ -1,8 +1,9 @@
-//! The tensor runtime of Tesseract's LSTM engine (float path, inference only): a port of the
-//! `src/lstm` classes of Tesseract OCR (Apache-2.0, see NOTICE).
+//! The tensor runtime of Tesseract's LSTM engine (inference only, float and int8 weights): a port
+//! of the `src/lstm` classes of Tesseract OCR (Apache-2.0, see NOTICE).
 //!
 //! Every float operation is the scalar f64 one of Tesseract's reference build. Rust never fuses
-//! `a * b + c`, so the products need no wrapping as they do in Go on arm64.
+//! `a * b + c`, so the products need no wrapping as they do in Go on arm64. An int8 network keeps
+//! its quantized activations (integers in -127..=127) in the same f32 [`Tensor`].
 
 mod funcs;
 mod layers;
@@ -28,6 +29,7 @@ pub struct Scratch {
     pub(crate) f32s: SlotPool<f32>,
     pub(crate) f64s: SlotPool<f64>,
     pub(crate) u8s: SlotPool<u8>,
+    pub(crate) i8s: SlotPool<i8>,
 }
 
 impl Scratch {
@@ -36,11 +38,12 @@ impl Scratch {
         self.f32s.reset();
         self.f64s.reset();
         self.u8s.reset();
+        self.i8s.reset();
     }
 
     /// The heap the buffers hold, by capacity.
     pub(crate) fn bytes(&self) -> usize {
-        self.f32s.bytes() + self.f64s.bytes() + self.u8s.bytes()
+        self.f32s.bytes() + self.f64s.bytes() + self.u8s.bytes() + self.i8s.bytes()
     }
 }
 
@@ -93,13 +96,22 @@ impl Rand {
     }
 }
 
-/// One of Tesseract's `WeightMatrix` objects on the float path: an `outputs x (inputs+1)`
-/// row-major array of f64 weights whose last column is the bias, applied against an implicit 1.
+/// One of Tesseract's `WeightMatrix` objects: an `outputs x (inputs+1)` row-major array of f64
+/// weights whose last column is the bias, applied against an implicit 1. A matrix of an int8
+/// network holds its weights privately and leaves `w` empty.
 #[derive(Debug, Clone)]
 pub struct Matrix {
     pub outputs: usize,
     pub inputs: usize,
     pub w: Vec<f64>,
+    int8: Option<Box<Int8>>,
+}
+
+/// The weights of an int8 matrix, in the shape of `Matrix::w`, and one scale per output.
+#[derive(Debug, Clone)]
+struct Int8 {
+    w: Vec<i8>,
+    scales: Vec<f64>,
 }
 
 impl Matrix {
@@ -137,15 +149,58 @@ impl Matrix {
                 w.len()
             )));
         }
-        Ok(Matrix { outputs, inputs, w })
+        Ok(Matrix {
+            outputs,
+            inputs,
+            w,
+            int8: None,
+        })
     }
 
-    /// Whether the public `outputs` and `inputs` still describe `w`.
+    /// An int8 matrix over weights and scales the caller has allocated and charged. A scale is
+    /// the serialized one divided by 127, as `WeightMatrix::DeSerialize` leaves it. The box that
+    /// holds them is charged to `budget`.
+    pub(crate) fn new_int8(
+        outputs: usize,
+        inputs: usize,
+        w: Vec<i8>,
+        scales: Vec<f64>,
+        budget: &Budget,
+    ) -> Result<Matrix, Error> {
+        let (weights, n) = (w.len(), scales.len());
+        budget.charge(std::mem::size_of::<Int8>())?;
+        let m = Matrix {
+            outputs,
+            inputs,
+            w: Vec::new(),
+            int8: Some(Box::new(Int8 { w, scales })),
+        };
+        if outputs == 0 || !m.is_consistent() {
+            return Err(Error::Network(format!(
+                "int8 matrix {outputs}x{} got {weights} weights and {n} scales",
+                inputs.saturating_add(1)
+            )));
+        }
+        Ok(m)
+    }
+
+    /// Whether the weights are int8, so that `dot_vector_i8` applies and not `dot_vector`.
+    pub(crate) fn is_int8(&self) -> bool {
+        self.int8.is_some()
+    }
+
+    /// Whether the public `outputs` and `inputs` still describe the weights.
     pub fn is_consistent(&self) -> bool {
-        self.inputs
+        let want = self
+            .inputs
             .checked_add(1)
-            .and_then(|c| c.checked_mul(self.outputs))
-            == Some(self.w.len())
+            .and_then(|c| c.checked_mul(self.outputs));
+        match &self.int8 {
+            None => want == Some(self.w.len()),
+            Some(m) => {
+                self.w.is_empty() && want == Some(m.w.len()) && m.scales.len() == self.outputs
+            }
+        }
     }
 
     /// `WeightMatrix::MatrixDotVector`: `v[i] = sum_j W[i][j]*u[j]` plus the row's bias, added
@@ -154,10 +209,10 @@ impl Matrix {
     ///
     /// # Errors
     ///
-    /// `Error::Network` if the matrix's public fields disagree with its weights or `u` has fewer
-    /// than `inputs` entries.
+    /// `Error::Network` if the matrix's public fields disagree with its weights, `u` has fewer
+    /// than `inputs` entries, or the matrix is one of an int8 network.
     pub fn dot_vector(&self, u: &[f64], v: &mut [f64]) -> Result<(), Error> {
-        if !self.is_consistent() || u.len() < self.inputs {
+        if self.is_int8() || !self.is_consistent() || u.len() < self.inputs {
             return Err(Error::Network(format!(
                 "dot product of a {}x{} matrix with {} weights and a vector of {}",
                 self.outputs,
@@ -177,6 +232,48 @@ impl Matrix {
         }
         Ok(())
     }
+
+    /// `dot_vector` of an int8 matrix, as `IntSimdMatrix::MatrixDotVector` in
+    /// `src/arch/intsimdmatrix.cpp`: the integer sum, with the bias against an implicit 127, times
+    /// the row's scale.
+    pub(crate) fn dot_vector_i8(&self, u: &[i8], v: &mut [f64]) -> Result<(), Error> {
+        let m = match &self.int8 {
+            Some(m) if self.is_consistent() && u.len() >= self.inputs => m,
+            _ => {
+                return Err(Error::Network(format!(
+                    "int8 dot product of a {}x{} matrix and a vector of {}",
+                    self.outputs,
+                    self.inputs.saturating_add(1),
+                    u.len()
+                )));
+            }
+        };
+        let rows = m.w.chunks_exact(self.inputs + 1).zip(&m.scales);
+        for (out, (row, scale)) in v.iter_mut().zip(rows) {
+            let Some((&bias, row)) = row.split_last() else {
+                continue;
+            };
+            // An integer sum has no order to keep, so the compiler can vectorize the loop.
+            let mut sum = i32::from(bias) * 127;
+            for (&w, &x) in row.iter().zip(u) {
+                sum = sum.wrapping_add(i32::from(w) * i32::from(x));
+            }
+            *out = f64::from(sum) * scale;
+        }
+        Ok(())
+    }
+}
+
+/// `IntCastRounded` (half away from zero) and `ClipToRange` to -127..=127, as
+/// `NetworkIO::WriteTimeStep` and `SetPixel` in `src/lstm/networkio.cpp` quantize an activation
+/// they have scaled. A NaN becomes 0.
+pub(crate) fn quantize(x: f32) -> f32 {
+    let r = if x >= 0.0 {
+        (x + 0.5) as i32
+    } else {
+        -((-x + 0.5) as i32)
+    };
+    r.clamp(-127, 127) as f32
 }
 
 /// Maps a 2-D `(y, x)` position of a feature map to the flat timestep index of a [`Tensor`].
@@ -251,12 +348,13 @@ impl std::fmt::Display for StrideMap {
     }
 }
 
-/// Tesseract's `NetworkIO` on the float path: a `height x width` grid of `features`-long
-/// activation vectors addressed by flat timestep.
+/// Tesseract's `NetworkIO`: a `height x width` grid of `features`-long activation vectors
+/// addressed by flat timestep.
 ///
 /// The backing store is f32 even though every arithmetic register is f64: `NetworkIO` stores
 /// `float`, writes narrow and reads widen, and the LSTM's recurrent output passes through one
-/// on every timestep, so the narrowing is part of the result.
+/// on every timestep, so the narrowing is part of the result. In an int8 network the values are
+/// the integers Tesseract stores as `int8_t`, except in a softmax's output.
 #[derive(Debug, Clone)]
 pub struct Tensor {
     pub map: StrideMap,

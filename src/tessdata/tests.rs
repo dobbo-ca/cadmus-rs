@@ -492,7 +492,8 @@ fn matrix_reads_values_row_major() {
         Matrix {
             rows: 0,
             cols: 0,
-            values: vec![]
+            values: vec![],
+            scales: vec![]
         }
         .stats(),
         (0.0, 0.0, 0.0)
@@ -600,8 +601,6 @@ fn lossy_string_replaces_each_maximal_subpart() {
 
 #[test]
 fn layer_rejects_unsupported_matrix_and_training_dumps() {
-    let e = parse_one(&tanh_layer(2, 6, 133)).unwrap_err();
-    assert!(is_err_containing(e, "int8"));
     assert!(parse_one(&tanh_layer(2, 6, 4)).is_err(), "legacy format");
     let e = parse_one(&tanh_layer(1, 6, 132)).unwrap_err();
     assert!(is_err_containing(e, "TS_ENABLED"));
@@ -656,6 +655,60 @@ fn tiny_recognizer(flags: i32) -> Vec<u8> {
     d
 }
 
+/// A 2x3 int8 Tanh layer whose matrix declares `count` scales and holds `scales`.
+fn int8_layer(count: u32, scales: &[f64]) -> Vec<u8> {
+    let mut d = layer_header(LayerType::Tanh, 0, 0, 2, 2, 6, "T");
+    d.push(133);
+    d.extend(2i32.to_le_bytes());
+    d.extend(3i32.to_le_bytes());
+    // `empty_`, then the weights.
+    d.extend([9i8, 1, -2, 3, 127, -127, 0].map(|v| v as u8));
+    d.extend(count.to_le_bytes());
+    for s in scales {
+        d.extend(s.to_le_bytes());
+    }
+    d
+}
+
+#[test]
+fn int8_matrix_reads_weights_and_scales() {
+    // Two rows, and two scales of padding in the second case.
+    for scales in [&[0.5, 0.25][..], &[0.5, 0.25, 0.0, 0.0]] {
+        let l = parse_one(&int8_layer(scales.len() as u32, scales)).unwrap();
+        let m = &l.matrices[0];
+        assert_eq!((m.rows, m.cols), (2, 3));
+        assert_eq!(m.values, [1.0, -2.0, 3.0, 127.0, -127.0, 0.0]);
+        assert_eq!(m.scales, [0.5, 0.25]);
+    }
+    for (count, scales) in [
+        (1, &[0.5][..]),
+        (2, &[0.5][..]),
+        (3, &[0.5, 0.25][..]),
+        (u32::MAX, &[0.5, 0.25][..]),
+    ] {
+        let e = parse_one(&int8_layer(count, scales)).unwrap_err();
+        assert!(is_err_containing(e, "scales"), "{count}");
+    }
+    let whole = int8_layer(2, &[0.5, 0.25]);
+    for n in 0..whole.len() {
+        assert!(parse_one(&whole[..n]).is_err(), "cut at {n}");
+    }
+}
+
+#[test]
+fn int_mode_and_the_matrices_must_agree() {
+    let parse = |mut d: Vec<u8>, flags| {
+        d.extend(trailer("[tiny]", flags, 1, 2, 1));
+        parse_recognizer(&d, false, &bud(), &nc())
+    };
+    let int8 = || int8_layer(2, &[0.5, 0.25]);
+    assert!(parse(int8(), 65).unwrap().is_int_mode());
+    let e = parse(int8(), 64).unwrap_err();
+    assert!(is_err_containing(e, "TF_INT_MODE"));
+    let e = parse(tanh_layer(2, 6, 132), 65).unwrap_err();
+    assert!(is_err_containing(e, "TF_INT_MODE"));
+}
+
 #[test]
 fn recognizer_trailer_and_rejections() {
     let rec = parse_recognizer(&tiny_recognizer(64), false, &bud(), &nc()).unwrap();
@@ -667,8 +720,6 @@ fn recognizer_trailer_and_rejections() {
     assert_eq!(rec.momentum, 0.5);
     assert!(!rec.is_int_mode());
 
-    let e = parse_recognizer(&tiny_recognizer(65), false, &bud(), &nc()).unwrap_err();
-    assert!(is_err_containing(e, "TF_INT_MODE"));
     assert!(parse_recognizer(&tiny_recognizer(0), false, &bud(), &nc()).is_err());
     let mut trailing = tiny_recognizer(64);
     trailing.extend([0xde, 0xad]);

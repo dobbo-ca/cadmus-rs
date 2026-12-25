@@ -263,7 +263,7 @@ fn mini_lstm(outs: usize) -> Vec<u8> {
         "root",
         &[input, fold, lstm, head],
     );
-    b.extend(trailer(outs - 1, 1));
+    b.extend(trailer(outs - 1, 1, false));
     b
 }
 
@@ -331,6 +331,30 @@ fn matrix(rows: usize, cols: usize, w: &mut dyn FnMut() -> f64) -> Vec<u8> {
     b
 }
 
+/// `matrix` with the weights read from the input, in the int8 format when `int8`: the mode byte,
+/// both dimensions, `empty_`, one byte per weight, and the scales with their count, which is the
+/// row count, up to two of padding more or, now and then, one too few.
+fn read_matrix(c: &mut Cur, rows: usize, cols: usize, int8: bool) -> Vec<u8> {
+    if !int8 {
+        return matrix(rows, cols, &mut || weight(c));
+    }
+    let mut b = vec![129u8];
+    b.extend(i32s(&[rows as i32, cols as i32]));
+    b.push(0);
+    for _ in 0..rows * cols {
+        b.push(c.u8());
+    }
+    let count = match c.u8() {
+        1 => rows - 1,
+        n => rows + usize::from(n % 3),
+    };
+    b.extend((count as u32).to_le_bytes());
+    for _ in 0..count {
+        b.extend(weight(c).to_le_bytes());
+    }
+    b
+}
+
 /// `Network::Serialize`: the type tag, the training and backprop bytes, the flags, input, output
 /// and weight counts and the name, then the layer's own bytes.
 fn layer(typ: LayerType, ni: usize, no: usize, nw: usize, name: &str, body: &[u8]) -> Vec<u8> {
@@ -363,13 +387,13 @@ fn plumbing(
     layer(typ, ni, no, nw, name, &body)
 }
 
-/// What follows the root layer: the spec string, TF_COMPRESS_UNICHARSET, the training counters,
-/// `null_char` and the three f32 fields.
-fn trailer(null_char: usize, sample_iteration: u8) -> Vec<u8> {
+/// What follows the root layer: the spec string, TF_COMPRESS_UNICHARSET (and TF_INT_MODE), the
+/// training counters, `null_char` and the three f32 fields.
+fn trailer(null_char: usize, sample_iteration: u8, int8: bool) -> Vec<u8> {
     let mut b = 3u32.to_le_bytes().to_vec();
     b.extend(b"[x]");
     b.extend(i32s(&[
-        64,
+        64 | i32::from(int8),
         0,
         i32::from(sample_iteration),
         null_char as i32,
@@ -389,8 +413,8 @@ struct Built {
     weights: usize,
 }
 
-fn dense(c: &mut Cur, typ: LayerType, ni: usize, no: usize, name: &str) -> Built {
-    let m = matrix(no, ni + 1, &mut || weight(c));
+fn dense(c: &mut Cur, typ: LayerType, ni: usize, no: usize, name: &str, int8: bool) -> Built {
+    let m = read_matrix(c, no, ni + 1, int8);
     let weights = no * (ni + 1);
     Built {
         bytes: layer(typ, ni, lie(c, no), weights, name, &m),
@@ -401,7 +425,7 @@ fn dense(c: &mut Cur, typ: LayerType, ni: usize, no: usize, name: &str) -> Built
 
 /// A layer, and what is below it, that takes `ni` features: every layer type the runtime has, with
 /// dimensions that are right by construction (the header's output count is sometimes wrong).
-fn gen_layer(c: &mut Cur, ni: usize, depth: usize) -> Built {
+fn gen_layer(c: &mut Cur, ni: usize, depth: usize, int8: bool) -> Built {
     use LayerType as T;
     // Nothing that grows the feature count once it is large, and no nesting past 3.
     let kind = if ni > 64 {
@@ -423,7 +447,7 @@ fn gen_layer(c: &mut Cur, ni: usize, depth: usize) -> Built {
                 T::SoftmaxNoCtc,
             ][usize::from(c.u8()) % 8];
             let no = 1 + usize::from(c.u8() % 6);
-            dense(c, typ, ni, no, &name)
+            dense(c, typ, ni, no, &name, int8)
         }
         2 => {
             let ns = 1 + usize::from(c.u8() % 5);
@@ -435,7 +459,7 @@ fn gen_layer(c: &mut Cur, ni: usize, depth: usize) -> Built {
             };
             let mut body = i32s(&[na as i32]);
             for _ in 0..4 {
-                body.extend(matrix(ns, na + 1, &mut || weight(c)));
+                body.extend(read_matrix(c, ns, na + 1, int8));
             }
             let weights = 4 * ns * (na + 1);
             Built {
@@ -472,7 +496,7 @@ fn gen_layer(c: &mut Cur, ni: usize, depth: usize) -> Built {
             let n = 1 + usize::from(c.u8() % 3);
             let (mut kids, mut cur, mut weights) = (Vec::new(), ni, 0);
             for _ in 0..n {
-                let k = gen_layer(c, cur, depth + 1);
+                let k = gen_layer(c, cur, depth + 1, int8);
                 (cur, weights) = (k.no, weights + k.weights);
                 kids.push(k.bytes);
             }
@@ -491,7 +515,7 @@ fn gen_layer(c: &mut Cur, ni: usize, depth: usize) -> Built {
             };
             let (mut kids, mut no, mut weights) = (Vec::new(), 0, 0);
             for _ in 0..n {
-                let k = gen_layer(c, ni, depth + 1);
+                let k = gen_layer(c, ni, depth + 1, int8);
                 (no, weights) = (no + k.no, weights + k.weights);
                 kids.push(k.bytes);
             }
@@ -503,7 +527,7 @@ fn gen_layer(c: &mut Cur, ni: usize, depth: usize) -> Built {
         }
         _ => {
             let typ = [T::XReversed, T::YReversed, T::XyTranspose][usize::from(c.u8()) % 3];
-            let k = gen_layer(c, ni, depth + 1);
+            let k = gen_layer(c, ni, depth + 1, int8);
             Built {
                 bytes: plumbing(typ, ni, lie(c, k.no), k.weights, &name, &[k.bytes]),
                 no: k.no,
@@ -522,9 +546,12 @@ pub struct Crafted {
 /// An `lstm` component built from the input: Series of an Input, a generated layer tree of
 /// every type and a softmax head, with weights that include infinities and NaN, and the
 /// trailer. Dimensions are consistent except where `lie` says otherwise, so inputs get past the
-/// parser and the builder and into the forward pass.
+/// parser and the builder and into the forward pass. Half of the inputs give an int8 network.
 pub fn craft(c: &mut Cur) -> Crafted {
-    let height = 1 + usize::from(c.u8() % 12);
+    let first = c.u8();
+    let height = 1 + usize::from(first % 12);
+    // The high bit, so that the inputs of a corpus made before int8 keep their meaning.
+    let int8 = first >= 128;
     let input = layer(
         LayerType::Input,
         0,
@@ -533,9 +560,9 @@ pub fn craft(c: &mut Cur) -> Crafted {
         "in",
         &i32s(&[1, height as i32, 0, 1, 0]),
     );
-    let body = gen_layer(c, 1, 0);
+    let body = gen_layer(c, 1, 0, int8);
     let outs = 1 + usize::from(c.u8() % 8);
-    let head = dense(c, LayerType::Softmax, body.no, outs, "head");
+    let head = dense(c, LayerType::Softmax, body.no, outs, "head", int8);
     let weights = body.weights + head.weights;
     let mut bytes = plumbing(
         LayerType::Series,
@@ -547,6 +574,6 @@ pub fn craft(c: &mut Cur) -> Crafted {
     );
     let null_char = usize::from(c.u8()) % (outs + 1);
     let sample = c.u8();
-    bytes.extend(trailer(null_char, sample));
+    bytes.extend(trailer(null_char, sample, int8));
     Crafted { bytes, height }
 }

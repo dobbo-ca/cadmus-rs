@@ -13,8 +13,9 @@
 //! `empty_` is the easy thing to miss; omitting it desynchronises every subsequent read.
 //!
 //! `WeightMatrix::DeSerialize`: `uint8 mode` (bit0 int8 weights, bit2 Adam, bit7 new format);
-//! without bit7 it is `DeSerializeOld` (float32), rejected; with bit0 int8 + scales, rejected;
-//! else a float64 `GENERIC_2D_ARRAY`.
+//! without bit7 it is `DeSerializeOld` (float32), rejected; with bit0 an int8 `GENERIC_2D_ARRAY`,
+//! then `uint32 count` and `count` float64 scales, one per output and maybe padding; else a
+//! float64 `GENERIC_2D_ARRAY`.
 //!
 //! The `lstm` component is a serialized `LSTMRecognizer`: the root layer, then (with
 //! `include_charsets == false`, the case for every model that ships lstm-unicharset and
@@ -173,6 +174,9 @@ pub struct Matrix {
     pub rows: usize,
     pub cols: usize,
     pub values: Vec<f64>,
+    /// The serialized scale of each row if the matrix is int8 (`values` then holds the integers),
+    /// empty if it is float.
+    pub scales: Vec<f64>,
 }
 
 impl Matrix {
@@ -329,9 +333,9 @@ pub fn parse_recognizer(
         momentum: floats[2],
     };
 
-    if rec.is_int_mode() {
+    if !matrices_match(&rec.network, rec.is_int_mode()) {
         return Err(err(format!(
-            "training_flags {} has TF_INT_MODE set: this is an int8-quantized model. Cadmus implements the float weight path only (tessdata_best)",
+            "training_flags {} disagrees with the weight matrices on TF_INT_MODE (int8 weights)",
             rec.training_flags
         )));
     }
@@ -348,6 +352,12 @@ pub fn parse_recognizer(
         )));
     }
     Ok(rec)
+}
+
+/// Whether every matrix of `l` and its children is int8 (`int8`) or float (not `int8`).
+fn matrices_match(l: &Layer, int8: bool) -> bool {
+    l.matrices.iter().all(|m| m.scales.is_empty() != int8)
+        && l.children.iter().all(|c| matrices_match(c, int8))
 }
 
 /// Reads the common Network header and dispatches on layer type.
@@ -639,8 +649,8 @@ fn parse_lstm(
     Ok(())
 }
 
-/// `WeightMatrix::DeSerialize` for the only configuration cadmus supports: the modern format
-/// (`kDoubleFlag`), float64 weights (`kInt8Flag` clear), not a training dump.
+/// `WeightMatrix::DeSerialize` for the configurations cadmus supports: the modern format
+/// (`kDoubleFlag`), float64 or int8 weights (`kInt8Flag`), not a training dump.
 fn parse_matrix(r: &mut Reader, budget: &Budget, cancel: &AtomicBool) -> Result<Matrix, Error> {
     check_cancel(cancel)?;
     let mode = r
@@ -652,16 +662,13 @@ fn parse_matrix(r: &mut Reader, budget: &Budget, cancel: &AtomicBool) -> Result<
         )));
     }
     if mode & MODE_INT8_FLAG != 0 {
-        return Err(err(format!(
-            "matrix mode {mode} has kInt8Flag set: this is an int8-quantized model. Cadmus implements the float weight path only (tessdata_best)"
-        )));
+        return read_int8_matrix(r, budget);
     }
     read_float64_matrix(r, budget)
 }
 
-/// `GENERIC_2D_ARRAY<double>::DeSerialize`: `dim1`, `dim2`, the discarded `empty_`, then
-/// `dim1*dim2` values.
-fn read_float64_matrix(r: &mut Reader, budget: &Budget) -> Result<Matrix, Error> {
+/// `GENERIC_2D_ARRAY::DeSerializeSize`: `dim1` and `dim2`.
+fn read_dims(r: &mut Reader) -> Result<(usize, usize), Error> {
     let dim1 = r.int32().map_err(|e| err(format!("reading dim1: {e}")))?;
     let dim2 = r.int32().map_err(|e| err(format!("reading dim2: {e}")))?;
     // Tesseract checks only the UINT16_MAX upper bound; a negative size passes and then
@@ -669,7 +676,14 @@ fn read_float64_matrix(r: &mut Reader, budget: &Budget) -> Result<Matrix, Error>
     if !(0..=MAX_MATRIX_DIM).contains(&dim1) || !(0..=MAX_MATRIX_DIM).contains(&dim2) {
         return Err(err(format!("implausible matrix dimensions {dim1}x{dim2}")));
     }
-    let n = dim1 as usize * dim2 as usize;
+    Ok((dim1 as usize, dim2 as usize))
+}
+
+/// `GENERIC_2D_ARRAY<double>::DeSerialize`: `dim1`, `dim2`, the discarded `empty_`, then
+/// `dim1*dim2` values.
+fn read_float64_matrix(r: &mut Reader, budget: &Budget) -> Result<Matrix, Error> {
+    let (dim1, dim2) = read_dims(r)?;
+    let n = dim1 * dim2;
     let need = 8 * (1 + n);
     if r.remaining() < need {
         return Err(err(format!(
@@ -685,9 +699,52 @@ fn read_float64_matrix(r: &mut Reader, budget: &Budget) -> Result<Matrix, Error>
             .map_err(|e| err(format!("reading element {i} of {dim1}x{dim2}: {e}")))?;
     }
     Ok(Matrix {
-        rows: dim1 as usize,
-        cols: dim2 as usize,
+        rows: dim1,
+        cols: dim2,
         values,
+        scales: Vec::new(),
+    })
+}
+
+/// `GENERIC_2D_ARRAY<int8_t>::DeSerialize`, then the scales: a `uint32` count and that many
+/// float64 values. `ConvertToInt` pads the scales to the SIMD width of the machine that wrote the
+/// file, so there may be more than `dim1`; the padding is skipped.
+fn read_int8_matrix(r: &mut Reader, budget: &Budget) -> Result<Matrix, Error> {
+    let (dim1, dim2) = read_dims(r)?;
+    let n = dim1 * dim2;
+    if r.remaining() < 1 + n {
+        return Err(err(format!(
+            "int8 matrix {dim1}x{dim2} needs {} bytes, {} remain",
+            1 + n,
+            r.remaining()
+        )));
+    }
+    r.int8()?; // empty_
+    let mut values = budget.vec(n, 0f64)?;
+    for (v, b) in values.iter_mut().zip(r.bytes(n)?) {
+        *v = f64::from(*b as i8);
+    }
+    let count = r
+        .uint32()
+        .map_err(|e| err(format!("reading scale count: {e}")))? as usize;
+    if count < dim1 || count > r.remaining() / 8 {
+        return Err(err(format!(
+            "int8 matrix {dim1}x{dim2} has {count} scales and {} bytes remain",
+            r.remaining()
+        )));
+    }
+    let mut scales = budget.vec(dim1, 0f64)?;
+    for (i, s) in scales.iter_mut().enumerate() {
+        *s = r
+            .float64()
+            .map_err(|e| err(format!("reading scale {i} of {count}: {e}")))?;
+    }
+    r.bytes(8 * (count - dim1))?;
+    Ok(Matrix {
+        rows: dim1,
+        cols: dim2,
+        values,
+        scales,
     })
 }
 
