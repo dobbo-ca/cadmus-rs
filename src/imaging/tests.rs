@@ -1448,3 +1448,51 @@ fn rotate_matches_the_pixel_by_pixel_reference() {
         }
     }
 }
+
+#[test]
+fn sauvola_agrees_with_direct_sums_at_every_chunk_edge() {
+    use super::gomath::go_int;
+    // Widths around the 8-pixel byte and the 64-pixel chunk, and a depth-1 input.
+    for (w, depth) in [(5, 8), (63, 8), (64, 8), (65, 8), (129, 8), (71, 1)] {
+        let mut g = bm(w, 6, depth);
+        for (i, p) in g.pix.iter_mut().enumerate() {
+            *p = (i * 97 + i / 7 * 31) as u8;
+        }
+        for k in [0.34, -0.5, 1e30, -1e30, f64::NAN, f64::INFINITY] {
+            let got = sauvola(&g, 5, k, &lim(), &nc()).unwrap();
+            let mirror = |t: isize, n: usize| {
+                let n = n as isize;
+                (if t < 0 {
+                    -1 - t
+                } else if t >= n {
+                    2 * n - 1 - t
+                } else {
+                    t
+                }) as usize
+            };
+            for y in 0..6 {
+                for x in 0..w {
+                    let (mut sum, mut square) = (0u32, 0f64);
+                    for dy in -2..=2 {
+                        for dx in -2..=2 {
+                            let v = g.at(mirror(x as isize + dx, w), mirror(y as isize + dy, 6));
+                            sum += u32::from(v);
+                            square += f64::from(v) * f64::from(v);
+                        }
+                    }
+                    let mean = i64::from((sum as f32 * (1.0 / 25.0f64) as f32) as u8);
+                    let mean_square = i64::from((square * (1.0 / 25.0) + 0.5) as u32);
+                    let variance = (mean_square - mean * mean).max(0);
+                    let sd = f64::from((variance as f64).sqrt() as f32);
+                    let t = go_int(mean as f64 * (1.0 - k * (1.0 - sd / 128.0)));
+                    let want = u8::from(i64::from(g.at(x, y)) < t);
+                    assert_eq!(
+                        got.at(x, y),
+                        want,
+                        "{w}x6 depth {depth} k {k} at ({x}, {y})"
+                    );
+                }
+            }
+        }
+    }
+}

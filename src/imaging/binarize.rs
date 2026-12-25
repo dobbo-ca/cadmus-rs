@@ -1,6 +1,5 @@
 //! Otsu and Sauvola binarization (`binarize.go`).
 
-use super::gomath::go_int;
 use super::{Bitmap, check_cancel, check_shape};
 use crate::par;
 use crate::{Budget, Error, Limits};
@@ -188,14 +187,31 @@ pub(crate) fn sauvola_in(
         par::for_each_row_mut(budget, cancel, pw * ph, &mut rows, 1, |y, row| {
             let (rs_row, rq_row) = &mut row[0];
             let sy = mirror_index(y as isize - border as isize, gray.height);
-            let (mut rs, mut rq) = (0u32, 0f64);
-            for x in 0..pw {
-                let v =
-                    u32::from(gray.at(mirror_index(x as isize - border as isize, gray.width), sy));
+            // The reflected row goes into `rs_row` first and is then summed in place.
+            for x in (0..border).chain(border + gray.width..pw) {
+                let sx = mirror_index(x as isize - border as isize, gray.width);
+                rs_row[x] = u32::from(gray.at(sx, sy));
+            }
+            let inner = &mut rs_row[border..border + gray.width];
+            if gray.depth == 8 {
+                let line = &gray.pix[sy * gray.stride..][..gray.width];
+                for (v, &p) in inner.iter_mut().zip(line) {
+                    *v = u32::from(p);
+                }
+            } else {
+                for (x, v) in inner.iter_mut().enumerate() {
+                    *v = u32::from(gray.at(x, sy));
+                }
+            }
+            // The square sum runs in an integer, whose additions are far quicker than f64 ones
+            // and give the same value: it stays far below 2^53.
+            let (mut rs, mut rq) = (0u32, 0i64);
+            for (s, q) in rs_row.iter_mut().zip(rq_row.iter_mut()) {
+                let v = *s;
                 rs = rs.wrapping_add(v);
-                rq += f64::from(v) * f64::from(v);
-                rs_row[x] = rs;
-                rq_row[x] = rq;
+                rq += i64::from(v * v);
+                *s = rs;
+                *q = rq as f64;
             }
             Ok(())
         })?;
@@ -235,22 +251,50 @@ pub(crate) fn sauvola_in(
             let (top, bot) = (y * pw, (y + incr) * pw);
             let (st, sb) = (&sums[top..top + pw], &sums[bot..bot + pw]);
             let (qt, qb) = (&squares[top..top + pw], &squares[bot..bot + pw]);
-            for x in 0..gray.width {
-                let sum = sb[x + incr]
-                    .wrapping_sub(sb[x])
-                    .wrapping_sub(st[x + incr])
-                    .wrapping_add(st[x]);
-                let square = qb[x + incr] - qb[x] - qt[x + incr] + qt[x];
+            // 64 pixels at a time through fixed buffers, so that the threshold loop has no
+            // bounds or depth check and vectorizes.
+            for (c, packed) in row[..gray.width.div_ceil(8)].chunks_mut(8).enumerate() {
+                let x0 = c * 64;
+                let n = (gray.width - x0).min(64);
+                let mut px = [0u8; 64];
+                if gray.depth == 8 {
+                    px[..n].copy_from_slice(&gray.pix[y * gray.stride + x0..][..n]);
+                } else {
+                    for (i, p) in px[..n].iter_mut().enumerate() {
+                        *p = gray.at(x0 + i, y);
+                    }
+                }
+                // The window's corners: left and right columns of its top and bottom rows.
+                let (tl, tr) = (&st[x0..][..n], &st[x0 + incr..][..n]);
+                let (bl, br) = (&sb[x0..][..n], &sb[x0 + incr..][..n]);
+                let (ql, qr) = (&qt[x0..][..n], &qt[x0 + incr..][..n]);
+                let (rl, rr) = (&qb[x0..][..n], &qb[x0 + incr..][..n]);
+                let mut ink = [0u8; 64];
+                for i in 0..n {
+                    let sum = br[i]
+                        .wrapping_sub(bl[i])
+                        .wrapping_sub(tr[i])
+                        .wrapping_add(tl[i]);
+                    let square = rr[i] - rl[i] - qr[i] + ql[i];
 
-                let mean = i64::from((sum as f32 * mean_norm) as u8);
-                let mean_square = i64::from(((square_norm * square) + 0.5) as u32);
-                // The two are quantised independently, so guard the subtraction.
-                let variance = (mean_square - mean * mean).max(0);
-                let sd = f64::from((variance as f64).sqrt() as f32);
+                    let mean = i32::from((sum as f32 * mean_norm) as u8);
+                    // A mean square of bytes: far inside i32.
+                    let mean_square = ((square_norm * square) + 0.5) as i32;
+                    // The two are quantised independently, so guard the subtraction.
+                    let variance = (mean_square - mean * mean).max(0);
+                    // The f32 square root of an integer this small is the f64 root rounded to
+                    // f32, which is what Leptonica computes, at twice the lanes.
+                    let sd = f64::from((variance as f32).sqrt());
 
-                let threshold = go_int(mean as f64 * (1.0 - k * (1.0 - sd / 128.0)));
-                if i64::from(gray.at(x, y)) < threshold {
-                    row[x >> 3] |= 0x80 >> (x & 7);
+                    let t = f64::from(mean) * (1.0 - k * (1.0 - sd / 128.0));
+                    // `pixel < go_int(t)`, without the conversion: false for a NaN and for a
+                    // `t` outside the int64 range.
+                    ink[i] = u8::from((t >= f64::from(px[i]) + 1.0) & (t < (1u64 << 63) as f64));
+                }
+                for (byte, eight) in packed.iter_mut().zip(ink.as_chunks::<8>().0) {
+                    // Bit 0 of byte i of the word goes to bit 7 - i of the result.
+                    let v = u64::from_le_bytes(*eight);
+                    *byte |= (v.wrapping_mul(0x8040_2010_0804_0201) >> 56) as u8;
                 }
             }
             Ok(())
