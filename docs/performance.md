@@ -59,15 +59,14 @@ builds. They are a report: the 1.10x rule applies to the default builds. Numbers
 ## PGO and BOLT
 
 Profile-guided optimisation and BOLT apply to the final binary, so the consumer does them (the
-worker that links this crate); the library does not change. `pgo.yml` (dispatch only, no secrets)
-measures how much they gain on the bench example: it builds the example with `cargo-pgo`, trains
-it on the bench inputs (the line corpus and the scan; `bench <model> tests/data 1` and with the
-default threads, so both paths are in the PGO profile; the BOLT profile is trained on one thread
-only), then times the default, the PGO and the PGO plus BOLT binaries with `tests/parity/bench.sh`
-and prints the tables in the job summary. BOLT is optional there: if the package is not available
-the job reports PGO only.
+worker that links this crate); the library does not change.
 
-Numbers: see the PGO section of [benchmarks.md](benchmarks.md).
+A past measurement of both on the bench example is in the PGO section of
+[benchmarks.md](benchmarks.md). The workflow that made it is no longer in this repository (Git
+history has it). It built the example with `cargo-pgo` and trained it on the bench inputs (the line
+corpus and the scan; `bench <model> tests/data 1` and with the default threads, so both paths were
+in the PGO profile; the BOLT profile was trained on one thread only), then timed the default, the
+PGO and the PGO plus BOLT binaries with `tests/parity/bench.sh`.
 
 ## Reusing a Workspace
 

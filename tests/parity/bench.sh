@@ -8,14 +8,14 @@
 # shared pool). Every class must be at or below 1.10x Go in all three: the script
 # exits non-zero if one is not, after printing all three tables. The first and third tables run the
 # same Go command, so the third reuses the Go times of the first: they share one Go sample.
-# The Rust binary is $BENCH (default `bench`). When `oracle-v4` (Go built with GOAMD64=v4) and
+# When `oracle-v4` (Go built with GOAMD64=v4) and
 # $BENCH_V4 (default `bench-v4`, Rust built with -C target-cpu=x86-64-v4 and the false-deps features
 # of docs/performance.md) are on PATH, two more tables compare the v4 builds (default parallelism and
 # one thread); they are a report, not a gate (the 1.10x rule is on the default builds). They run only
 # on a CPU with AVX-512 (/proc/cpuinfo lists avx512f): a v4 binary dies with SIGILL elsewhere.
 set -e
 rc=0
-bench=${BENCH:-bench}
+bench=bench
 bench4=${BENCH_V4:-bench-v4}
 oracle=oracle
 gate=1
