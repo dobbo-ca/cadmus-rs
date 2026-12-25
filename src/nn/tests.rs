@@ -41,6 +41,26 @@ fn matrix_dot_vector_adds_the_bias_column() {
 }
 
 #[test]
+fn matrix_dot_vector_adds_in_column_order_for_every_row() {
+    // Row counts around the block of eight, odd and even input counts, and a short `v`. The
+    // weights span many magnitudes, so another order of additions gives other bits.
+    let value =
+        |i: usize| ((i * 37 % 101) as f64 - 50.0) * 10f64.powi((i * 13 % 17) as i32 - 8) / 7.0;
+    for (no, ni, len) in [(1, 1, 1), (7, 4, 7), (8, 5, 8), (17, 6, 17), (16, 9, 11)] {
+        let w: Vec<f64> = (0..no * (ni + 1)).map(value).collect();
+        let u: Vec<f64> = (0..ni).map(|i| value(i + 3)).collect();
+        let m = Matrix::new(no, ni, w.clone(), &Limits::default()).unwrap();
+        let mut v = vec![0.0; len];
+        m.dot_vector(&u, &mut v).unwrap();
+        for (i, got) in v.iter().enumerate() {
+            let row = &w[i * (ni + 1)..][..ni + 1];
+            let want = row.iter().zip(&u).fold(0.0, |t, (w, x)| t + w * x) + row[ni];
+            assert_eq!(got.to_bits(), want.to_bits(), "{no}x{ni} row {i}");
+        }
+    }
+}
+
+#[test]
 fn new_matrix_rejects_wrong_weight_count() {
     assert!(Matrix::new(2, 3, vec![0.0; 7], &Limits::default()).is_err());
     assert!(Matrix::new(0, 3, vec![], &Limits::default()).is_err());

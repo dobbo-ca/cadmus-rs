@@ -222,11 +222,20 @@ impl Matrix {
             )));
         }
         let stride = self.inputs + 1;
-        for (i, out) in v.iter_mut().enumerate().take(self.outputs) {
-            let row = &self.w[i * stride..(i + 1) * stride];
+        let n = self.outputs.min(v.len());
+        let u = &u[..self.inputs];
+        // Each row's sum keeps its own order of additions, but one f64 sum can only start an
+        // addition when the last one is done; eight rows side by side keep the adders busy.
+        let (eights, rest) = v[..n].as_chunks_mut::<8>();
+        let done = 8 * eights.len();
+        for (out, block) in eights.iter_mut().zip(self.w.chunks_exact(8 * stride)) {
+            let mut rows = block.chunks_exact(stride);
+            *out = dot8(std::array::from_fn(|_| rows.next().unwrap_or_default()), u);
+        }
+        for (out, row) in rest.iter_mut().zip(self.w.chunks_exact(stride).skip(done)) {
             let mut total = 0.0f64;
-            for j in 0..self.inputs {
-                total += row[j] * u[j];
+            for (&w, &x) in row.iter().zip(u) {
+                total += w * x;
             }
             *out = total + row[self.inputs];
         }
@@ -262,6 +271,33 @@ impl Matrix {
         }
         Ok(())
     }
+}
+
+/// The dot products of `u` with eight rows of `u.len() + 1` weights, each plus its bias (the last
+/// weight). Every sum adds its products in column order, as Tesseract's does. The columns are
+/// taken two at a time, so that the compiler loads two weights at once and keeps the eight sums in
+/// vector registers.
+#[inline]
+fn dot8(rows: [&[f64]; 8], u: &[f64]) -> [f64; 8] {
+    let (pairs, odd) = u.as_chunks::<2>();
+    let [a, b, c, d, e, f, g, h] = rows.map(|r| r.as_chunks::<2>().0);
+    let mut total = [0.0f64; 8];
+    let columns = pairs.iter().zip(a).zip(b).zip(c).zip(d);
+    for ((((((((x, a), b), c), d), e), f), g), h) in columns.zip(e).zip(f).zip(g).zip(h) {
+        let w = [a, b, c, d, e, f, g, h];
+        for i in 0..2 {
+            for (t, w) in total.iter_mut().zip(w) {
+                *t += w[i] * x[i];
+            }
+        }
+    }
+    for (t, row) in total.iter_mut().zip(rows) {
+        if let [x] = odd {
+            *t += row[u.len() - 1] * x;
+        }
+        *t += row[u.len()];
+    }
+    total
 }
 
 /// `IntCastRounded` (half away from zero) and `ClipToRange` to -127..=127, as
