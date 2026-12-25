@@ -4,7 +4,8 @@
 loaders on arbitrary bytes), `unicharset`, `recoder`, `dawg`, `lstm` (the network parser; its first byte is a selector, not part of the component, whose low bit
 picks the byte-swapped reader, so the real components in the seeds are read natively),
 `network` (an `lstm` component written from the input: a layer tree of every type with its
-dimensions and weights, infinities and NaN included, parsed, built and run on fuzzed activations),
+dimensions and weights, float or int8, infinities and NaN included, parsed, built and run on fuzzed
+activations),
 `model_mutate` (the mini model with edits), `pgm`, `imaging` (every operator, under tiny budgets and
 a set cancel flag, with invariants; also on bitmaps whose public fields disagree with their pixels,
 on the wrong depth and without a source, plus `normalize` with fuzzed `input_height` and

@@ -819,3 +819,106 @@ fn a_softmax_output_over_max_alloc_is_refused_before_it_is_allocated() {
     let e = fc.forward(&input, &mut Ctx::new(&b)).unwrap_err();
     assert_eq!(e, Error::AllocLimit);
 }
+
+fn int8_matrix(outputs: usize, w: Vec<i8>, scales: Vec<f64>) -> Matrix {
+    Matrix::new_int8(outputs, w.len() / outputs - 1, w, scales).unwrap()
+}
+
+#[test]
+fn quantize_rounds_half_away_from_zero_and_clips() {
+    for (x, want) in [
+        (0.0, 0.0),
+        (0.49, 0.0),
+        (0.5, 1.0),
+        (-0.49, 0.0),
+        (-0.5, -1.0),
+        (1.5, 2.0),
+        (-2.5, -3.0),
+        (126.5, 127.0),
+        (128.0, 127.0),
+        (-128.0, -127.0),
+        (f32::INFINITY, 127.0),
+        (f32::NEG_INFINITY, -127.0),
+        (f32::NAN, 0.0),
+    ] {
+        assert_eq!(quantize(x), want, "{x}");
+    }
+}
+
+#[test]
+fn int8_input_scales_by_128() {
+    let mut l = Input::new("Input", 1);
+    l.int8 = true;
+    let mut input = tensor(1, 4, 1);
+    for (t, v) in [1.0, -1.0, 0.25, -0.5].into_iter().enumerate() {
+        input.write_time_step(t, &[v]);
+    }
+    let out = run(&Layer::Input(l), &input);
+    let got: Vec<f64> = (0..4).map(|t| read(&out, t)[0]).collect();
+    assert_eq!(got, [127.0, -127.0, 32.0, -64.0]);
+}
+
+#[test]
+fn int8_convolve_draws_integers_off_the_image() {
+    let mut l = Convolve::new("Convolve", 1, 1, 1, Arc::new(Rand::new(1)));
+    l.int8 = true;
+    let out = run(&Layer::Convolve(l), &tensor(1, 1, 1));
+    // The same draws in the same order; the centre tap is the image.
+    let rand = Rand::new(1);
+    for (k, v) in read(&out, 0).into_iter().enumerate() {
+        let want = if k == 4 {
+            0.0
+        } else {
+            rand.signed_rand(127.0).round()
+        };
+        assert_eq!(v, want, "tap {k}");
+    }
+}
+
+#[test]
+fn int8_fully_connected_matches_the_hand_computed_values() {
+    let m = int8_matrix(
+        3,
+        vec![2, 3, 1, 127, 127, 127, -1, 0, 0],
+        vec![0.005, 0.01, 0.05],
+    );
+    let mut input = tensor(1, 1, 2);
+    input.write_time_step(0, &[10.0, -20.0]);
+    let fc = |act| Layer::FullyConnected(FullyConnected::new("f", act, m.clone()));
+    // 2*10 - 3*20 + 127 = 87, times 0.005 is 0.435, times 127 is 55.245.
+    // 127*10 - 127*20 + 127*127 = 14859, times 0.01 is over 1. -10 * 0.05 = -0.5 gives -63.5.
+    assert_eq!(
+        read(&run(&fc(Activation::Linear), &input), 0),
+        [55.0, 127.0, -64.0]
+    );
+    // A softmax's output stays a probability.
+    let p = read(&run(&fc(Activation::Softmax), &input), 0);
+    assert!((p.iter().sum::<f64>() - 1.0).abs() < 1e-6, "{p:?}");
+    // The float product refuses the matrix, and the int8 one a float matrix.
+    assert!(m.dot_vector(&[0.0; 2], &mut [0.0; 3]).is_err());
+    let float = Matrix::new(1, 1, vec![1.0, 0.0], &Limits::default()).unwrap();
+    assert!(float.dot_vector_i8(&[0], &mut [0.0]).is_err());
+    assert!(Matrix::new_int8(1, 1, vec![1, 0], vec![]).is_err());
+    assert!(Matrix::new_int8(1, 1, vec![1], vec![1.0]).is_err());
+}
+
+#[test]
+fn int8_lstm_feeds_back_the_quantized_output() {
+    let gate = |_| int8_matrix(1, vec![1, 1, 0], vec![1.0 / 64.0]);
+    let l = Lstm::new("L", 1, 2, false, std::array::from_fn(gate)).unwrap();
+    let mut input = tensor(1, 2, 1);
+    input.write_time_step(0, &[64.0]);
+    let (out, _) = run_lstm(&l, &input);
+    // Step 0: every gate sees 64/64. The state is tanh(1) * logistic(1) = 0.55677 and the output
+    // tanh(0.55677) * logistic(1) = 0.36961, times 127 is 46.94. Step 1: every gate sees 47/64,
+    // the state is 0.79912 and the output 0.44840, times 127 is 56.95.
+    assert_eq!((read(&out, 0)[0], read(&out, 1)[0]), (47.0, 57.0));
+}
+
+#[test]
+fn lstm_rejects_a_mix_of_int8_and_float_gates() {
+    let mut g = gates_na(2);
+    g[3] = int8_matrix(1, vec![0; 3], vec![1.0]);
+    let e = Lstm::new("L", 1, 2, false, g).unwrap_err();
+    assert!(e.to_string().contains("mixes"), "{e}");
+}

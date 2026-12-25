@@ -54,7 +54,8 @@ These Rust files are translations of Tesseract OCR sources (Apache License, Vers
 above), made through the Go port, and each carries a header naming its Tesseract source files:
 src/nn/funcs.rs (src/lstm/functions.h); src/nn/layers.rs and src/nn/mod.rs (src/lstm: network,
 plumbing, series, parallel, reversed, input, convolve, reconfig, maxpool, fullyconnected, lstm);
-src/dict/mod.rs (src/dict/dict.cpp, dict.h); src/tessdata/dawg.rs (src/dict/dawg.cpp, dawg.h);
+their int8 path (src/arch/intsimdmatrix.cpp, src/lstm/networkio.cpp, src/ccutil/helpers.h), which
+the Go port does not have; src/dict/mod.rs (src/dict/dict.cpp, dict.h); src/tessdata/dawg.rs (src/dict/dawg.cpp, dawg.h);
 src/tessdata/network.rs (src/lstm/network.cpp, plumbing.cpp, lstm.cpp, fullyconnected.cpp,
 convolve.cpp, maxpool.cpp, reconfig.cpp, input.cpp, lstmrecognizer.cpp, weightmatrix.cpp and
 src/ccstruct/matrix.h); src/tessdata/recoder.rs (src/ccutil/unicharcompress.cpp, .h);

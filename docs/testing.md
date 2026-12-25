@@ -13,7 +13,9 @@ about 25 in `tessdata` and `dict`), which are replaced by the invariants checked
 `real_model_loads`, the synthetic dawg walks of `dict/tests.rs` and the corpus tests of `recog`.
 The tests that need `tests/data/eng.traineddata` (tessdata_best 4.1.0, 15 MB, not in the
 repository, as in Go) return early when it is absent; the CI image downloads it with a SHA-256
-check (`.github/ci/Dockerfile`), so there they run.
+check (`.github/ci/Dockerfile`), so there they run. The int8 tests need `tests/data/fast`: the
+tessdata_fast models, and the lines with what stock Tesseract reads in them, which the CI image
+makes ([parity.md](parity.md)).
 
 Tests ported from the Go repo are in `src/*/tests.rs`; the Leptonica goldens are in
 `tests/data/golden/` (as in Go, regenerated only by hand with the C generator in `golden/gen`; the C

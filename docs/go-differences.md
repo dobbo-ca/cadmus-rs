@@ -15,6 +15,10 @@
   (`Recognizer::forward_tap`).
 - `Recognizer::recognize_into` and `recog::Workspace` have no Go counterpart: Go has no API that
   reuses buffers between calls ([performance.md](performance.md)). The output is the same.
+- The int8 models of tessdata_fast load and run; Go refuses them. The integer arithmetic is
+  Tesseract's; the floating point around it (gates, state, scales) is f64, where a stock Tesseract 5
+  uses f32. `cadmusdump -activations` prints the integers (-127 to 127) an int8 network holds,
+  except for a softmax.
 
 Not ported: `internal/nn/gen` (the tables generator, `//go:build ignore`; the tables are carried
 over as `src/nn/tables.rs`), `internal/nofma_test.go` (it checks Go's arm64 output for fused

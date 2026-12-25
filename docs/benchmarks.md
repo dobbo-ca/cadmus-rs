@@ -14,6 +14,10 @@ Go command, so Go runs once for both and they share that sample.
 features ([performance.md](performance.md)), at the default parallelism and on one thread. The v4
 tables are printed only on a runner whose CPU has AVX-512.
 
+Last, `tests/fast/bench.sh` times tessdata_best (float) against tessdata_fast (int8) with the Rust
+bench example on one thread, for eng and fra, on the same English line corpus. It fails if int8 is
+slower on a `forward_*` class.
+
 ## Hosted runner baseline
 
 Bench run 45709439481 (2026-11-25) on a GitHub-hosted `ubuntu-24.04` runner, 2 CPUs visible to

@@ -2,7 +2,8 @@
 //! line image. A port of `cmd/cadmusdump`.
 //!
 //! Usage: `cadmusdump [-unicharset] [-recoder] [-dawgs] <model.traineddata>` and
-//! `cadmusdump -activations <model.traineddata> <line.pgm>`.
+//! `cadmusdump -activations <model.traineddata> <line.pgm>`. The activations of an int8 model are
+//! the quantized integers, except a softmax's.
 //!
 //! The Go tool reads a PNG. There is no PNG decoder in std and this crate has no image-decoding
 //! dependency (only rayon, for the pool), so the line image is a binary PGM (`P5`, 8 bit grey).

@@ -38,3 +38,8 @@ jobs:
         run: |
           { echo '### Time per class, ms: the Go library and this crate on the same machine (lower is better); default and x86-64-v4 builds'; echo
             docker run --rm cadmus-bench:local sh tests/parity/bench.sh; } | tee -a "$GITHUB_STEP_SUMMARY"
+      # int8 against float, also when a class of the table above failed.
+      - if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          docker run --rm cadmus-bench:local sh tests/fast/bench.sh | tee -a "$GITHUB_STEP_SUMMARY"

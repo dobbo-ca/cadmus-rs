@@ -18,6 +18,36 @@ RUN --mount=type=cache,id=cadmus-rs-registry,target=/usr/local/cargo/registry \
 FROM deps AS src
 COPY . .
 
+# The models, for the stages that must not skip without them: a failed fetch or a wrong hash fails
+# the build. /eng.traineddata is the tessdata_best eng model; /fast holds the tessdata_fast (int8)
+# models of eng and fra and, as *_best, the tessdata_best ones they are compared with.
+FROM rust:1.99.1-bookworm AS model
+RUN curl -fsSL --retry 3 -o /eng.traineddata https://github.com/tesseract-ocr/tessdata_best/raw/4.1.0/eng.traineddata \
+    && echo "8280aed0782fe27257a68ea10fe7ef324ca0f8d85bd2fd145d1c2b560bcb66ba  /eng.traineddata" | sha256sum -c -
+RUN mkdir /fast && cp /eng.traineddata /fast/eng_best.traineddata \
+    && for e in \
+         "7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2 tessdata_fast eng eng" \
+         "ced037562e8c80c13122dece28dd477d399af80911a28791a66a63ac1e3445ca tessdata_fast fra fra" \
+         "907743d98915c91a3906dfbf6e48b97598346698fe53aaa797e1a064ffcac913 tessdata_best fra fra_best"; do \
+         set -- $e \
+         && curl -fsSL --retry 3 -o "/fast/$4.traineddata" "https://github.com/tesseract-ocr/$2/raw/4.1.0/$3.traineddata" \
+         && echo "$1  /fast/$4.traineddata" | sha256sum -c - || exit 1; \
+       done
+
+# Stock Tesseract, the reference for the int8 models: a program of the CI image only, nothing links
+# it. It must be 5.5.1 or later (or 4.1): 5.0 to 5.5.0 draw the taps outside the image from another
+# generator. ImageMagick renders the French lines. /out has the line images and their texts.
+FROM debian:forky-20261218-slim@sha256:bb5ddb306e3f22778718ecf5a431d5238d01301ff307429a3f0ca9f3fbd0015c AS tesseract
+RUN rm -f /etc/apt/sources.list.d/* \
+    && echo 'deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/20261218T000000Z forky main' > /etc/apt/sources.list \
+    && apt-get -o Acquire::Retries=5 update \
+    && apt-get -o Acquire::Retries=5 install -y --no-install-recommends tesseract-ocr imagemagick fonts-dejavu-core \
+    && rm -rf /var/lib/apt/lists/* && tesseract --version
+COPY --from=model /fast /fast
+COPY tests/data/lines /lines
+COPY tests/fast /tests-fast
+RUN sh /tests-fast/tesseract.sh /fast /lines /tests-fast/fra.txt /out
+
 # The checks run in the build, so a red check fails the build; a rerun of the same source is a
 # BuildKit cache hit. The registry and target dirs are cache mounts, so they persist across builds.
 # Every target mount has an id of its own (repo and stage): BuildKit keys a mount without an id by
@@ -31,6 +61,10 @@ FROM src AS ci
 RUN curl -fsSL --retry 3 -o tests/data/eng.traineddata https://github.com/tesseract-ocr/tessdata_best/raw/4.1.0/eng.traineddata \
     && echo "8280aed0782fe27257a68ea10fe7ef324ca0f8d85bd2fd145d1c2b560bcb66ba  tests/data/eng.traineddata" | sha256sum -c - \
     || { echo "model fixture not fetched: the model tests will skip"; rm -f tests/data/eng.traineddata; }
+# The int8 models and what stock Tesseract reads with them: these tests must not skip, so a failed
+# fetch fails the build.
+COPY --from=model /fast tests/data/fast
+COPY --from=tesseract /out tests/data/fast
 RUN --mount=type=cache,id=cadmus-rs-registry,target=/usr/local/cargo/registry --mount=type=cache,id=cadmus-rs-target-ci,target=/src/target \
     cargo fmt --check
 RUN --mount=type=cache,id=cadmus-rs-registry,target=/usr/local/cargo/registry --mount=type=cache,id=cadmus-rs-target-ci,target=/src/target \
@@ -43,12 +77,6 @@ RUN --mount=type=cache,id=cadmus-rs-registry,target=/usr/local/cargo/registry --
     cargo test --locked -- --nocapture
 RUN --mount=type=cache,id=cadmus-rs-registry,target=/usr/local/cargo/registry --mount=type=cache,id=cadmus-rs-target-ci,target=/src/target \
     cargo build --locked --release --target aarch64-unknown-linux-gnu --lib
-
-# The tessdata_best eng model, for the stages that must not skip without it (parity, bench, fuzz):
-# a failed fetch or a wrong hash fails the build.
-FROM rust:1.99.1-bookworm AS model
-RUN curl -fsSL --retry 3 -o /eng.traineddata https://github.com/tesseract-ocr/tessdata_best/raw/4.1.0/eng.traineddata \
-    && echo "8280aed0782fe27257a68ea10fe7ef324ca0f8d85bd2fd145d1c2b560bcb66ba  /eng.traineddata" | sha256sum -c -
 
 # aarch64 tests, built and run natively (the arm64 job runs on an arm64 runner). The model is not
 # fetched, so the tests that need it skip; the arithmetic they pin is compared with Go by the
@@ -141,6 +169,31 @@ RUN --mount=type=cache,id=cadmus-rs-registry,target=/usr/local/cargo/registry --
     && $D -activations $M tests/data/lines/h36/0001.pgm > /rust-dump/activations.txt \
     && { diff -r /go-dump /rust-dump | head -60 | cut -c1-200; diff -rq /go-dump /rust-dump; } \
     && rm -rf /rust-dump
+# The int8 models: Go refuses them, so the Rust outputs are compared with each other, with one
+# thread, the default threads and, on a CPU with AVX-512, the x86-64-v4 build.
+COPY --from=model /fast /fast
+RUN --mount=type=cache,id=cadmus-rs-registry,target=/usr/local/cargo/registry --mount=type=cache,id=cadmus-rs-target-parity,target=/src/target \
+    --mount=type=bind,from=go-run,source=/inputs,target=/inputs,rw \
+    cargo build --locked --release --example oracle \
+    && RUSTFLAGS="-C target-cpu=x86-64-v4 -C target-feature=+false-deps-tzcnt,+false-deps-bls" CARGO_TARGET_DIR=target/v4 \
+       cargo build --locked --release --example oracle \
+    && mkdir /fast-in && cp /inputs/line-*.pgm /fast-in/ && n=$(ls /fast-in | wc -l) && [ "$n" -ge 30 ] \
+    && for l in eng fra; do \
+        O=target/release/examples/oracle M=/fast/$l.traineddata \
+        && $O -threads 1 -model $M /fast-in /fast-1 && $O -threads 0 -model $M /fast-in /fast-0 \
+        && [ "$(grep -l '^forward: [0-9]' /fast-1/*.out | wc -l)" -eq "$n" ] && diff -r /fast-1 /fast-0 \
+        && if grep -qw avx512bw /proc/cpuinfo; then \
+             target/v4/release/examples/oracle -threads 0 -model $M /fast-in /fast-v4 && diff -r /fast-1 /fast-v4 && echo "int8 $l: v4 equal"; \
+           else echo "int8 $l: no AVX-512, v4 not run"; fi \
+        && echo "int8 $l: $n lines equal with 1 thread and the default threads" \
+        && rm -rf /fast-1 /fast-0 /fast-v4 || exit 1; \
+    done
+
+# The int8 models on x86_64, for parity-arm64 to compare with.
+FROM src AS fast-x86-64
+COPY --from=model /fast /fast
+RUN --mount=type=cache,id=cadmus-rs-registry,target=/usr/local/cargo/registry --mount=type=cache,id=cadmus-rs-target-fast,target=/src/target \
+    cargo build --locked --release --example oracle && sh tests/fast/run.sh /fast-x86-64
 
 # Go parity on aarch64: the Go oracle runs a subset of the inputs (the `.nn` vectors, the gray-scan,
 # ten random bitmaps and two lines with the recognizer, and the `mut-float-*` recipes, which build
@@ -166,6 +219,7 @@ RUN --mount=type=bind,from=go-inputs,source=/inputs,target=/inputs,rw \
 FROM scratch AS go-arm64-data
 COPY --from=go-run-arm64 /inputs-arm64 /inputs-arm64
 COPY --from=go-run-arm64 /go-out-arm64 /go-out-arm64
+COPY --from=fast-x86-64 /fast-x86-64 /fast-x86-64
 
 # Needs ./go-arm64-data (the output of the go-arm64-data stage), which `COPY . .` brings in.
 FROM src AS parity-arm64
@@ -182,6 +236,12 @@ RUN --mount=type=cache,id=cadmus-rs-registry,target=/usr/local/cargo/registry --
         && { diff -rq $go /rust-out-arm64 >/tmp/diff.txt || { head -60 /tmp/diff.txt; diff -r $go /rust-out-arm64 | head -120; exit 1; }; } \
         && rm -rf /rust-out-arm64 || exit 1; \
     done
+# The int8 models: the same outputs as the x86_64 build.
+COPY --from=model /fast /fast
+RUN --mount=type=cache,id=cadmus-rs-registry,target=/usr/local/cargo/registry --mount=type=cache,id=cadmus-rs-target-parity-arm64,target=/src/target \
+    cargo build --locked --release --example oracle && sh tests/fast/run.sh /fast-arm64 \
+    && diff -r go-arm64-data/fast-x86-64 /fast-arm64 \
+    && echo "int8: $(ls /fast-arm64/* | grep -c out) outputs equal on aarch64 and x86_64" && rm -rf /fast-arm64
 
 # Fuzzing (fuzz.yml): nightly and cargo-fuzz, with the targets built into the image. The workflow
 # runs it with `docker run`, so a BuildKit cache hit cannot skip the fuzzing. The model the
@@ -212,6 +272,7 @@ FROM src AS bench
 COPY --from=go-oracle /out/oracle /usr/local/bin/oracle
 COPY --from=go-oracle /out/oracle-v4 /usr/local/bin/oracle-v4
 COPY --from=model /eng.traineddata /src/tests/data/eng.traineddata
+COPY --from=model /fast /src/tests/data/fast
 RUN --mount=type=cache,id=cadmus-rs-registry,target=/usr/local/cargo/registry --mount=type=cache,id=cadmus-rs-target-bench,target=/src/target \
     find src examples tests -type f -exec touch {} + \
     && cargo build --locked --release --example bench && cp target/release/examples/bench /usr/local/bin/bench
@@ -311,15 +372,26 @@ RUN mkdir /data && cd /data && base=https://openslide.cs.cmu.edu/download/opensl
          || touch /cut/labels.failed; } \
     && cd / && rm -rf /data
 
+# What stock Tesseract reads in the crops with the int8 model, for the report at the end of the gate.
+FROM tesseract AS quality-tesseract
+RUN --mount=type=bind,from=quality-data,source=/cut,target=/cut \
+    mkdir /tess && for f in /cut/crops/*.pgm; do \
+        OMP_THREAD_LIMIT=1 tesseract "$f" stdout --tessdata-dir /fast -l eng --psm 13 -c page_separator= \
+            >"/tess/$(basename "$f").txt" 2>/dev/null || echo "tesseract failed on $f"; \
+    done; ls /tess | wc -l
+
 # One RUN: the crops are a bind mount of quality-data, and the copy and outputs are deleted at the
 # end, so the layer holds only /report. The x86-64-v4 run is added only on a CPU with AVX-512.
-# gate.sh takes the slide names for the report only.
+# gate.sh takes the slide names for the report only. tests/fast/report.sh adds the int8 model's
+# section, which cannot fail the gate.
 FROM src AS quality
 COPY --from=go-oracle /out/oracle /usr/local/bin/oracle
 COPY --from=model /eng.traineddata /model/eng.traineddata
+COPY --from=model /fast/eng.traineddata /fast/eng.traineddata
 RUN --mount=type=cache,id=cadmus-rs-registry,target=/usr/local/cargo/registry \
     --mount=type=cache,id=cadmus-rs-target-quality,sharing=locked,target=/src/target \
     --mount=type=bind,from=quality-data,source=/cut,target=/cut \
+    --mount=type=bind,from=quality-tesseract,source=/tess,target=/tess \
     find src examples tests -type f -exec touch {} + \
     && cargo build --locked --release --example oracle \
     && RUSTFLAGS="-C target-cpu=x86-64-v4 -C target-feature=+false-deps-tzcnt,+false-deps-bls" CARGO_TARGET_DIR=target/v4 \
@@ -328,7 +400,13 @@ RUN --mount=type=cache,id=cadmus-rs-registry,target=/usr/local/cargo/registry \
     && sh tests/quality/gate.sh target/release/examples/oracle /model/eng.traineddata /report \
        CMU-1-Small-Region.svs CMU-1.svs CMU-1-JP2K-33005.svs JP2K-33003-1.svs CMU-1.ndpi Leica-1.scn \
        Leica-Fluorescence-1.scn CMU-1.tiff Philips-4.tiff Ventana-1.bif \
+    && { sh tests/fast/report.sh target/release/examples/oracle /fast/eng.traineddata /cut/crops /tess \
+         >>/report/summary.md || echo "the int8 report failed" >>/report/summary.md; } \
     && cat /report/summary.md | head -40
 
 FROM scratch AS quality-report
 COPY --from=quality /report /
+
+# What ci-cache.yml saves for the `test` job: the crate's dependencies and the Tesseract reference.
+FROM deps AS ci-warm
+COPY --from=tesseract /out /tesseract-out

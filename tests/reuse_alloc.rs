@@ -90,6 +90,14 @@ fn model() -> Option<Vec<u8>> {
     m
 }
 
+/// `model`, and the int8 one of tessdata_fast when it is there (CI has it).
+fn models() -> Vec<Vec<u8>> {
+    let fast = std::fs::read(format!("{}/tests/data/fast/eng.traineddata", dir()));
+    let mut v: Vec<Vec<u8>> = model().into_iter().collect();
+    v.extend(fast);
+    v
+}
+
 /// Up to `n` lines of each corpus arm, narrowest first, so that a walk over them shrinks and
 /// grows the line.
 fn lines(n: usize) -> Vec<Bitmap> {
@@ -140,7 +148,12 @@ fn empty_line() -> Line {
 
 #[test]
 fn a_reused_workspace_and_line_give_the_fresh_result() {
-    let Some(model) = model() else { return };
+    for model in models() {
+        reuse_gives_the_fresh_result(&model);
+    }
+}
+
+fn reuse_gives_the_fresh_result(model: &[u8]) {
     let imgs = lines(3);
     if imgs.len() < 2 {
         eprintln!("the line corpus is not present; skipping");
@@ -157,7 +170,7 @@ fn a_reused_workspace_and_line_give_the_fresh_result() {
         };
         // Two recognizers of the same model draw the same sequence of random border taps, so the
         // fresh and the reused call of each step see the same generator.
-        let (fresh, reused) = (recognizer(&model), recognizer(&model));
+        let (fresh, reused) = (recognizer(model), recognizer(model));
         let (mut ws, mut line) = (Workspace::default(), empty_line());
         for (step, &i) in order.iter().enumerate() {
             let want = fresh.recognize(&imgs[i], &limits, &cancel).expect("fresh");
@@ -174,7 +187,12 @@ fn a_reused_workspace_and_line_give_the_fresh_result() {
 
 #[test]
 fn a_call_on_a_warm_workspace_allocates_nothing() {
-    let Some(model) = model() else { return };
+    for model in models() {
+        a_warm_call_allocates_nothing(&model);
+    }
+}
+
+fn a_warm_call_allocates_nothing(model: &[u8]) {
     let imgs = lines(1);
     if imgs.is_empty() {
         eprintln!("the line corpus is not present; skipping");
@@ -186,7 +204,7 @@ fn a_call_on_a_warm_workspace_allocates_nothing() {
     };
     let cancel = AtomicBool::new(false);
     for (k, img) in imgs.iter().enumerate() {
-        let r = recognizer(&model);
+        let r = recognizer(model);
         let (mut ws, mut line) = (Workspace::default(), empty_line());
         // The network's random border taps move the beam a little from call to call, so the
         // workspace is warmed with a few calls before one is counted.

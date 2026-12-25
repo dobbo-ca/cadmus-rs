@@ -433,6 +433,21 @@ fn model_calls(first: bool, failures: &mut Vec<String>, report: &mut Vec<String>
         failures,
         report,
     );
+    if let Ok(fast) = std::fs::read(format!("{dir}/tests/data/fast/eng.traineddata")) {
+        check(
+            "Recognizer::new (int8)",
+            &|l| Recognizer::new(&fast, l, &cancel).map(drop),
+            failures,
+            report,
+        );
+        let r = Recognizer::new(&fast, &Limits::default(), &cancel).expect("the model loads");
+        check(
+            "recognize (int8)",
+            &|l| r.recognize(&img, l, &cancel).map(drop),
+            failures,
+            report,
+        );
+    }
     // One line on a white page: segmentation, the crop and the recognition under one budget.
     let (w, h) = (img.width + 80, img.height + 80);
     let mut page = Bitmap::new(w, h, 8, &Limits::default()).expect("a small page");

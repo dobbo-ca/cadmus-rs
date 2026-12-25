@@ -454,12 +454,18 @@ pub(crate) struct CorpusLine {
     name: String,
     pub(crate) image: Bitmap,
     pub(crate) oracle: String,
+    /// The text the line was rendered from.
+    truth: String,
 }
 
 /// One arm of `tests/data/lines` ("h36": already 36 px tall; "native"): the line images as PGM
 /// (converted from the Go repo's PNGs) with the `tesseract --psm 13` oracle text.
 pub(crate) fn load_corpus(arm: &str) -> Vec<CorpusLine> {
-    let dir = format!("{}/tests/data/lines/{arm}", env!("CARGO_MANIFEST_DIR"));
+    load_lines(&format!("tests/data/lines/{arm}"))
+}
+
+fn load_lines(dir: &str) -> Vec<CorpusLine> {
+    let dir = format!("{}/{dir}", env!("CARGO_MANIFEST_DIR"));
     let mut names: Vec<String> = std::fs::read_dir(&dir)
         .unwrap()
         .filter_map(|e| {
@@ -473,11 +479,16 @@ pub(crate) fn load_corpus(arm: &str) -> Vec<CorpusLine> {
         .map(|n| {
             let image = Bitmap::from_pgm(&std::fs::read(format!("{dir}/{n}.pgm")).unwrap(), &lim())
                 .unwrap();
-            let oracle = std::fs::read_to_string(format!("{dir}/{n}.psm13.txt")).unwrap();
+            let text = |kind: &str| {
+                let t = std::fs::read_to_string(format!("{dir}/{n}.{kind}.txt")).unwrap();
+                t.trim_end_matches('\n').to_string()
+            };
+            let (oracle, truth) = (text("psm13"), text("gt"));
             CorpusLine {
                 name: n,
                 image,
-                oracle: oracle.trim_end_matches('\n').to_string(),
+                oracle,
+                truth,
             }
         })
         .collect()
@@ -613,6 +624,71 @@ fn real_model_beam_matches_oracle() {
             .map(|s| s.symbol.text.as_str())
             .collect();
         assert_eq!(beam, greedy, "{}", l.name);
+    }
+}
+
+/// tessdata_fast (int8) against stock Tesseract on the same model, with the limits of the
+/// tessdata_best tests above. The character error rate against the text the lines were rendered
+/// from is printed for fast, best and Tesseract; it is a report, not a limit. The CI image writes
+/// `tests/data/fast` (`tests/fast/tesseract.sh`).
+#[test]
+fn fast_models_match_tesseract() {
+    let root = format!("{}/tests/data/fast", env!("CARGO_MANIFEST_DIR"));
+    if !std::path::Path::new(&root).exists() {
+        eprintln!("tests/data/fast not present; skipping");
+        return;
+    }
+    let load = |name: &str| {
+        let raw = std::fs::read(format!("{root}/{name}.traineddata")).unwrap();
+        Recognizer::new(&raw, &lim(), &nc()).unwrap()
+    };
+    for (lang, arms) in [("eng", &["h36", "native"][..]), ("fra", &["fra"][..])] {
+        let (fast, best) = (load(lang), load(&format!("{lang}_best")));
+        for arm in arms {
+            let lines = load_lines(&format!("tests/data/fast/{arm}"));
+            assert!(lines.len() >= 10, "arm {arm} has {} lines", lines.len());
+            let (mut exact, mut greedy, mut beam) = (0, 0.0, 0.0);
+            // Against the truth: fast, best, Tesseract.
+            let mut truth = [0.0; 3];
+            for l in &lines {
+                let text = fast.recognize_text(&l.image, &lim(), &nc()).unwrap();
+                greedy += cer(&text, &l.oracle);
+                let line = fast.recognize(&l.image, &lim(), &nc()).unwrap();
+                beam += cer(&line.text, &l.oracle);
+                if line.text == l.oracle {
+                    exact += 1;
+                } else {
+                    eprintln!(
+                        "fast {arm}/{}\n  tesseract: {:?}\n  cadmus: {:?}",
+                        l.name, l.oracle, line.text
+                    );
+                }
+                let float = best.recognize(&l.image, &lim(), &nc()).unwrap();
+                for (sum, got) in truth.iter_mut().zip([&line.text, &float.text, &l.oracle]) {
+                    *sum += cer(got, &l.truth);
+                }
+            }
+            let n = lines.len() as f64;
+            eprintln!(
+                "fast {arm} arm: {exact}/{} exact, mean CER vs Tesseract {:.4} beam, {:.4} greedy; vs the truth {:.4} fast, {:.4} best, {:.4} Tesseract fast",
+                lines.len(),
+                beam / n,
+                greedy / n,
+                truth[0] / n,
+                truth[1] / n,
+                truth[2] / n
+            );
+            assert!(
+                beam / n <= 0.01,
+                "{arm} arm: beam CER {:.4} vs Tesseract",
+                beam / n
+            );
+            assert!(
+                greedy / n <= 0.02,
+                "{arm} arm: greedy CER {:.4} vs Tesseract",
+                greedy / n
+            );
+        }
     }
 }
 

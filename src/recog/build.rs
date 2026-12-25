@@ -49,19 +49,14 @@ impl Network {
         budget: &Budget,
         cancel: &AtomicBool,
     ) -> Result<Network, Error> {
-        if rec.training_flags & 1 != 0 {
-            return Err(err(format!(
-                "model has TF_INT_MODE set (training_flags={}); only float weights from tessdata_best are supported",
-                rec.training_flags
-            )));
-        }
         // The Arc holds two counts and the generator.
         budget.charge(2 * std::mem::size_of::<usize>() + std::mem::size_of::<nn::Rand>())?;
         let rand = Arc::new(nn::Rand::new(
             (i64::from(rec.sample_iteration) * 0x10000001) as u64,
         ));
         budget.charge(std::mem::size_of::<Layer>())?;
-        let root = build_layer(&rec.network, &rand, budget, cancel)?;
+        let int8 = rec.is_int_mode();
+        let root = build_layer(&rec.network, &rand, int8, budget, cancel)?;
 
         let shape =
             find_input_shape(&rec.network).ok_or_else(|| err("model has no Input layer"))?;
@@ -105,9 +100,11 @@ impl Network {
 
 /// Builds `l` and everything under it. The layer's own slot (in its parent's stack, or the
 /// root's) is charged by whoever holds it; its name, its box and its weights are charged here.
+/// `int8`: the model has `TF_INT_MODE` set, so the layers without weights quantize too.
 fn build_layer(
     l: &tessdata::Layer,
     rnd: &Arc<nn::Rand>,
+    int8: bool,
     budget: &Budget,
     cancel: &AtomicBool,
 ) -> Result<Layer, Error> {
@@ -116,10 +113,14 @@ fn build_layer(
     // Every layer keeps its own copy of the name.
     budget.charge(l.name.len())?;
     match l.typ {
-        T::Input => Ok(Layer::Input(nn::Input::new(&l.name, l.num_outputs))),
+        T::Input => {
+            let mut input = nn::Input::new(&l.name, l.num_outputs);
+            input.int8 = int8;
+            Ok(Layer::Input(input))
+        }
 
         T::Series | T::Parallel | T::Replicated => {
-            let stack = build_stack(l, rnd, budget, cancel)?;
+            let stack = build_stack(l, rnd, int8, budget, cancel)?;
             if l.typ == T::Series {
                 Ok(Layer::Series(nn::Series::new(&l.name, stack)?))
             } else {
@@ -128,7 +129,7 @@ fn build_layer(
         }
 
         T::XReversed | T::YReversed | T::XyTranspose => {
-            let mut stack = build_stack(l, rnd, budget, cancel)?;
+            let mut stack = build_stack(l, rnd, int8, budget, cancel)?;
             if stack.len() != 1 {
                 return Err(err(format!(
                     "{} {} has {} children; want exactly 1",
@@ -148,13 +149,17 @@ fn build_layer(
             Ok(Layer::Reversed(nn::Reversed::new(&l.name, kind, sub)))
         }
 
-        T::Convolve => Ok(Layer::Convolve(nn::Convolve::new(
-            &l.name,
-            l.num_inputs,
-            non_negative(l.half_x, &l.name)?,
-            non_negative(l.half_y, &l.name)?,
-            Arc::clone(rnd),
-        ))),
+        T::Convolve => {
+            let mut convolve = nn::Convolve::new(
+                &l.name,
+                l.num_inputs,
+                non_negative(l.half_x, &l.name)?,
+                non_negative(l.half_y, &l.name)?,
+                Arc::clone(rnd),
+            );
+            convolve.int8 = int8;
+            Ok(Layer::Convolve(convolve))
+        }
 
         T::Maxpool => Ok(Layer::Reconfig(nn::Reconfig::new_maxpool(
             &l.name,
@@ -168,6 +173,13 @@ fn build_layer(
             l.num_inputs,
             non_negative(l.x_scale, &l.name)?,
             non_negative(l.y_scale, &l.name)?,
+        ))),
+
+        // Tesseract writes its output as int8, which the decoders cannot read.
+        T::SoftmaxNoCtc if int8 => Err(err(format!(
+            "{} {} is not supported in an int8 network",
+            l.typ,
+            short(&l.name)
         ))),
 
         T::Softmax
@@ -263,6 +275,7 @@ fn non_negative(v: i32, name: &str) -> Result<usize, Error> {
 fn build_stack(
     l: &tessdata::Layer,
     rnd: &Arc<nn::Rand>,
+    int8: bool,
     budget: &Budget,
     cancel: &AtomicBool,
 ) -> Result<Vec<Layer>, Error> {
@@ -270,7 +283,7 @@ fn build_stack(
     let mut stack = Vec::new();
     budget.reserve(&mut stack, l.children.len())?;
     for (i, c) in l.children.iter().enumerate() {
-        let sub = build_layer(c, rnd, budget, cancel).map_err(|e| match e {
+        let sub = build_layer(c, rnd, int8, budget, cancel).map_err(|e| match e {
             Error::Recog(s) => err(format!("{} {} child {i}: {s}", l.typ, short(&l.name))),
             e => e,
         })?;
@@ -302,6 +315,18 @@ fn convert_matrix(name: &str, m: &tessdata::Matrix, budget: &Budget) -> Result<n
             short(name),
             m.cols
         )));
+    }
+    if !m.scales.is_empty() {
+        let mut w = budget.vec(m.values.len(), 0i8)?;
+        for (d, v) in w.iter_mut().zip(&m.values) {
+            *d = *v as i8;
+        }
+        let mut scales = budget.vec(m.scales.len(), 0f64)?;
+        for (d, s) in scales.iter_mut().zip(&m.scales) {
+            // `WeightMatrix::DeSerialize` divides by INT8_MAX: the activations are scaled by it.
+            *d = s / 127.0;
+        }
+        return nn::Matrix::new_int8(m.rows, m.cols - 1, w, scales);
     }
     let mut w = budget.vec(m.values.len(), 0f64)?;
     w.copy_from_slice(&m.values);
@@ -348,6 +373,7 @@ mod tests {
             rows: 1,
             cols: 2,
             values: vec![1.0, v],
+            scales: vec![],
         };
         let budget = Budget::new(&Limits::default());
         assert!(convert_matrix("f", &m(0.5), &budget).is_ok());
@@ -402,5 +428,38 @@ mod tests {
             matches!(&e, Error::Recog(m) if m.contains("overflows")),
             "{e}"
         );
+    }
+
+    /// In an int8 network `SoftmaxNoCTC` is refused, and `Softmax` with the same matrix is not.
+    #[test]
+    fn softmax_no_ctc_is_refused_in_an_int8_network() {
+        let (limits, cancel) = (Limits::default(), AtomicBool::new(false));
+        let build = |typ| {
+            let head = tessdata::Layer {
+                typ,
+                name: "out".into(),
+                num_inputs: 1,
+                num_outputs: 1,
+                num_weights: 2,
+                flags: 0,
+                matrices: vec![tessdata::Matrix {
+                    rows: 1,
+                    cols: 2,
+                    values: vec![1.0, 2.0],
+                    scales: vec![0.5],
+                }],
+                children: vec![],
+                half_x: 0,
+                half_y: 0,
+                x_scale: 0,
+                y_scale: 0,
+                shape: None,
+                na: 0,
+            };
+            let rand = Arc::new(nn::Rand::new(1));
+            build_layer(&head, &rand, true, &Budget::new(&limits), &cancel)
+        };
+        assert!(build(LayerType::Softmax).is_ok());
+        assert!(build(LayerType::SoftmaxNoCtc).is_err());
     }
 }
