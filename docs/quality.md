@@ -1,9 +1,9 @@
 # Real-file quality gate
 
 Rule: on real files the output of
-this crate must be byte-identical to the Go library's. `quality.yml` runs on push to `main`, on
-dispatch, and on a pull request that carries the label `quality` (when the label is added and on
-every push after that); it is not a required check, and it never cancels a run that is in progress.
+this crate must be byte-identical to the Go library's. `quality.yml` runs on
+dispatch, and on a `/ci` comment on a pull request that carries the label `quality`; a failure there
+fails the `ci` status. A newer `/ci` run cancels the one in progress.
 
 ```
  OpenSlide public test slides (quality-data stage of .github/ci/Dockerfile)

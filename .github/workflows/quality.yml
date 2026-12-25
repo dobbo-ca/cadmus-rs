@@ -1,10 +1,7 @@
 name: quality
-# A pull request runs it while it carries the label `quality`: when the label is added and on every
-# push to the PR after that.
+# /ci (pr.yml) runs it while the PR carries the label `quality`.
 on:
   workflow_dispatch: {}
-  push: { branches: [main] }
-  pull_request: { types: [labeled, synchronize, reopened] }
   workflow_call:
     inputs:
       ref: { description: PR head to test (set by pr.yml), type: string, required: true }
@@ -12,17 +9,15 @@ permissions:
   contents: read
 # A new run waits for the one before it; it never cancels it.
 concurrency:
-  # Another label's event skips the job; its own group keeps it from replacing a pending gate run.
-  group: quality-${{ inputs.ref || github.ref }}${{ github.event.action == 'labeled' && github.event.label.name != 'quality' && format('-{0}', github.run_id) || '' }}
+  group: quality-${{ inputs.ref || github.ref }}
   cancel-in-progress: false
 jobs:
-  # Not a required check. Real-file OCR gate (docs/quality.md): the label, macro and
+  # Real-file OCR gate (docs/quality.md): the label, macro and
   # thumbnail pages of the OpenSlide subset, decoded with tiff-rs and jpeg-rs and cut once into
   # text-line crops, run through the Go oracle and examples/oracle.rs (1 thread and default threads);
   # every output (text, words, confidences, activations hash) must be byte-identical. The report
   # (summary.md, labels.log, diff-*.txt, logs) is the artifact quality-ocr.
   exact:
-    if: github.event_name != 'pull_request' || (github.event.action == 'labeled' && github.event.label.name == 'quality') || (github.event.action != 'labeled' && contains(github.event.pull_request.labels.*.name, 'quality'))
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -42,7 +37,7 @@ jobs:
           push: false
           outputs: type=local,dest=quality-out
           cache-from: type=gha,scope=cadmus-rs-quality
-          cache-to: ${{ github.event_name != 'issue_comment' && 'type=gha,mode=max,scope=cadmus-rs-quality' || '' }}
+          cache-to: ${{ github.event_name == 'workflow_dispatch' && 'type=gha,mode=max,scope=cadmus-rs-quality' || '' }}
       - if: always()
         run: cat quality-out/summary.md >> "$GITHUB_STEP_SUMMARY"
       - if: always()
