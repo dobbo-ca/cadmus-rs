@@ -15,6 +15,7 @@
 # on a CPU with AVX-512 (/proc/cpuinfo lists avx512f): a v4 binary dies with SIGILL elsewhere.
 set -e
 rc=0
+bench=bench
 bench4=${BENCH_V4:-bench-v4}
 oracle=oracle
 gate=1
@@ -25,7 +26,7 @@ table() { # title, Go command prefix, Rust bench arguments, [saved Go times to u
 	else
 		$go $oracle -bench -model tests/data/eng.traineddata tests/data | sort > /tmp/go.tsv
 	fi
-	bench tests/data/eng.traineddata tests/data $rs | sort > /tmp/rs.tsv
+	$bench tests/data/eng.traineddata tests/data $rs | sort > /tmp/rs.tsv
 	# A class only one side prints would be left out of the join: fail instead.
 	cut -f1 /tmp/go.tsv > /tmp/go.names
 	cut -f1 /tmp/rs.tsv > /tmp/rs.names
