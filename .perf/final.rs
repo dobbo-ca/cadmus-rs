@@ -225,16 +225,12 @@ impl Matrix {
         let n = self.outputs.min(v.len());
         let u = &u[..self.inputs];
         // Each row's sum keeps its own order of additions, but one f64 sum can only start an
-        // addition when the last one is done; four rows side by side keep the adder busy.
-        let (blocks, rest) = v[..n].as_chunks_mut::<4>();
-        let done = 4 * blocks.len();
-        for (out, block) in blocks.iter_mut().zip(self.w.chunks_exact(4 * stride)) {
-            let mut it = block.chunks_exact(stride);
-            let rows: [&[f64]; 4] = std::array::from_fn(|_| it.next().unwrap_or(block));
-            *out = dot_rows(rows.map(|r| &r[..self.inputs]), u);
-            for (t, r) in out.iter_mut().zip(block.chunks_exact(stride)) {
-                *t += r[self.inputs];
-            }
+        // addition when the last one is done; eight rows side by side keep the adders busy.
+        let (eights, rest) = v[..n].as_chunks_mut::<8>();
+        let done = 8 * eights.len();
+        for (out, block) in eights.iter_mut().zip(self.w.chunks_exact(8 * stride)) {
+            let mut rows = block.chunks_exact(stride);
+            *out = dot8(std::array::from_fn(|_| rows.next().unwrap_or_default()), u);
         }
         for (out, row) in rest.iter_mut().zip(self.w.chunks_exact(stride).skip(done)) {
             let mut total = 0.0f64;
@@ -277,20 +273,31 @@ impl Matrix {
     }
 }
 
+/// The dot products of `u` with eight rows of `u.len() + 1` weights, each plus its bias (the last
+/// weight). Every sum adds its products in column order, as Tesseract's does. The columns are
+/// taken two at a time, so that the compiler loads two weights at once and keeps the eight sums in
+/// vector registers.
 #[inline]
-fn dot_rows(rows: [&[f64]; 4], u: &[f64]) -> [f64; 4] {
-    let (pairs, last) = u.as_chunks::<2>();
-    let [a, b, c, d] = rows.map(|r| r.as_chunks::<2>());
-    let mut t = [0.0f64; 4];
-    for ((((x, a), b), c), d) in pairs.iter().zip(a.0).zip(b.0).zip(c.0).zip(d.0) {
-        let (p0, p1) = ([a[0] * x[0], b[0] * x[0]], [c[0] * x[0], d[0] * x[0]]);
-        let (q0, q1) = ([a[1] * x[1], b[1] * x[1]], [c[1] * x[1], d[1] * x[1]]);
-        t = [t[0] + p0[0] + q0[0], t[1] + p0[1] + q0[1], t[2] + p1[0] + q1[0], t[3] + p1[1] + q1[1]];
+fn dot8(rows: [&[f64]; 8], u: &[f64]) -> [f64; 8] {
+    let (pairs, odd) = u.as_chunks::<2>();
+    let [a, b, c, d, e, f, g, h] = rows.map(|r| r.as_chunks::<2>().0);
+    let mut total = [0.0f64; 8];
+    let columns = pairs.iter().zip(a).zip(b).zip(c).zip(d);
+    for ((((((((x, a), b), c), d), e), f), g), h) in columns.zip(e).zip(f).zip(g).zip(h) {
+        let w = [a, b, c, d, e, f, g, h];
+        for i in 0..2 {
+            for (t, w) in total.iter_mut().zip(w) {
+                *t += w[i] * x[i];
+            }
+        }
     }
-    if let [x] = last {
-        t = [t[0] + a.1[0] * x, t[1] + b.1[0] * x, t[2] + c.1[0] * x, t[3] + d.1[0] * x];
+    for (t, row) in total.iter_mut().zip(rows) {
+        if let [x] = odd {
+            *t += row[u.len() - 1] * x;
+        }
+        *t += row[u.len()];
     }
-    t
+    total
 }
 
 /// `IntCastRounded` (half away from zero) and `ClipToRange` to -127..=127, as
