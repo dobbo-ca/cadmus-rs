@@ -187,7 +187,10 @@ where
     });
     // Not reached: a pool without workers gives `want` 0, which is the serial run above.
     #[cfg(not(feature = "rayon"))]
-    work();
+    {
+        let _ = pool;
+        work();
+    }
     budget.release_threads(want);
     match first.into_inner().unwrap_or_else(|e| e.into_inner()) {
         Some((_, e)) => Err(e),
