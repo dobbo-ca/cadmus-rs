@@ -326,7 +326,7 @@ fn convert_matrix(name: &str, m: &tessdata::Matrix, budget: &Budget) -> Result<n
             // `WeightMatrix::DeSerialize` divides by INT8_MAX: the activations are scaled by it.
             *d = s / 127.0;
         }
-        return nn::Matrix::new_int8(m.rows, m.cols - 1, w, scales);
+        return nn::Matrix::new_int8(m.rows, m.cols - 1, w, scales, budget);
     }
     let mut w = budget.vec(m.values.len(), 0f64)?;
     w.copy_from_slice(&m.values);

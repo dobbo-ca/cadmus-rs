@@ -104,7 +104,7 @@ pub struct Matrix {
     pub outputs: usize,
     pub inputs: usize,
     pub w: Vec<f64>,
-    int8: Option<Int8>,
+    int8: Option<Box<Int8>>,
 }
 
 /// The weights of an int8 matrix, in the shape of `Matrix::w`, and one scale per output.
@@ -158,19 +158,22 @@ impl Matrix {
     }
 
     /// An int8 matrix over weights and scales the caller has allocated and charged. A scale is
-    /// the serialized one divided by 127, as `WeightMatrix::DeSerialize` leaves it.
+    /// the serialized one divided by 127, as `WeightMatrix::DeSerialize` leaves it. The box that
+    /// holds them is charged to `budget`.
     pub(crate) fn new_int8(
         outputs: usize,
         inputs: usize,
         w: Vec<i8>,
         scales: Vec<f64>,
+        budget: &Budget,
     ) -> Result<Matrix, Error> {
         let (weights, n) = (w.len(), scales.len());
+        budget.charge(std::mem::size_of::<Int8>())?;
         let m = Matrix {
             outputs,
             inputs,
             w: Vec::new(),
-            int8: Some(Int8 { w, scales }),
+            int8: Some(Box::new(Int8 { w, scales })),
         };
         if outputs == 0 || !m.is_consistent() {
             return Err(Error::Network(format!(

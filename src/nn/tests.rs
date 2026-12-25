@@ -821,7 +821,7 @@ fn a_softmax_output_over_max_alloc_is_refused_before_it_is_allocated() {
 }
 
 fn int8_matrix(outputs: usize, w: Vec<i8>, scales: Vec<f64>) -> Matrix {
-    Matrix::new_int8(outputs, w.len() / outputs - 1, w, scales).unwrap()
+    Matrix::new_int8(outputs, w.len() / outputs - 1, w, scales, &bud()).unwrap()
 }
 
 #[test]
@@ -898,8 +898,8 @@ fn int8_fully_connected_matches_the_hand_computed_values() {
     assert!(m.dot_vector(&[0.0; 2], &mut [0.0; 3]).is_err());
     let float = Matrix::new(1, 1, vec![1.0, 0.0], &Limits::default()).unwrap();
     assert!(float.dot_vector_i8(&[0], &mut [0.0]).is_err());
-    assert!(Matrix::new_int8(1, 1, vec![1, 0], vec![]).is_err());
-    assert!(Matrix::new_int8(1, 1, vec![1], vec![1.0]).is_err());
+    assert!(Matrix::new_int8(1, 1, vec![1, 0], vec![], &bud()).is_err());
+    assert!(Matrix::new_int8(1, 1, vec![1], vec![1.0], &bud()).is_err());
 }
 
 #[test]
