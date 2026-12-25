@@ -1,5 +1,6 @@
 #!/bin/sh
-# Times tessdata_best (float) and tessdata_fast (int8) with examples/bench.rs on one thread, on the
+# Times the tessdata_best (float) and tessdata_fast (int8) models, which are different networks (the
+# fast ones are smaller), so the ratio is not the gain of int8 arithmetic alone. Uses examples/bench.rs on one thread, on the
 # same line corpus, and prints a table per language. Exits non-zero, after both tables, if int8 is
 # slower on a `forward_*` class. Run by bench.yml.
 set -e
@@ -11,7 +12,7 @@ for lang in eng fra; do
 		grep -E '^(forward|beam|recognize)_' "/tmp/$m.out" | sort >"/tmp/$m.tsv"
 		[ "$(wc -l <"/tmp/$m.tsv")" -ge 8 ]
 	done
-	echo "#### int8 against float, one thread: $lang"
+	echo "#### fast model against best model, one thread: $lang"
 	echo
 	echo '| class | best (float) ms | fast (int8) ms | fast / best |'
 	echo '|---|---|---|---|'

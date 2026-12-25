@@ -16,7 +16,8 @@ tables are printed only on a runner whose CPU has AVX-512.
 
 Last, `tests/fast/bench.sh` times tessdata_best (float) against tessdata_fast (int8) with the Rust
 bench example on one thread, for eng and fra, on the same English line corpus. It fails if int8 is
-slower on a `forward_*` class.
+slower on a `forward_*` class. The two are different networks (the fast ones are smaller), so the
+ratio compares the models, not int8 with float arithmetic.
 
 ## Hosted runner baseline
 
