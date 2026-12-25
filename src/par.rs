@@ -5,18 +5,26 @@
 //! the call runs on it. The threads of a call come out of the [`Budget`], so a call never has
 //! more than `Limits::max_threads` running (itself included), and `max_threads = 1` runs on the
 //! calling thread, never touches a pool and does not even build the shared one.
+//!
+//! Without the `rayon` feature every pool has 0 workers, so everything runs on the calling thread.
 
 use crate::imaging::check_cancel;
 use crate::{Budget, Error};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
+#[cfg(feature = "rayon")]
+type Workers = rayon::ThreadPool;
+#[cfg(not(feature = "rayon"))]
+type Workers = ();
+
 /// Worker threads that calls share. Make one with [`ThreadPool::new`], keep it, and pass it in
 /// `Limits::pool`: each call then runs its parallel stages on these threads instead of the
 /// crate's shared pool. `Limits::max_threads` still caps the threads one call uses, the caller
 /// included, and a call never takes more workers than the pool has. Clones share the threads.
+/// Without the `rayon` feature a pool has no threads and calls run on the calling thread.
 #[derive(Clone, Debug)]
-pub struct ThreadPool(Arc<rayon::ThreadPool>);
+pub struct ThreadPool(Arc<Workers>);
 
 impl PartialEq for ThreadPool {
     fn eq(&self, other: &ThreadPool) -> bool {
@@ -30,22 +38,38 @@ impl ThreadPool {
     /// A pool of `threads` workers (at least 1), started now and stopped when the last clone
     /// drops. It enforces no limit: `threads` is not capped and its own memory (stacks, queues)
     /// is not charged to any call; each call on it is bounded by its own `Limits`.
+    /// Without the `rayon` feature it starts no thread, whatever `threads` is.
     ///
     /// # Errors
     ///
     /// `Error::OutOfMemory` if the operating system will not start the threads.
     pub fn new(threads: usize) -> Result<ThreadPool, Error> {
-        rayon::ThreadPoolBuilder::new()
-            .num_threads(threads.max(1))
-            .thread_name(|i| format!("cadmus-worker-{i}"))
-            .build()
-            .map(|p| ThreadPool(Arc::new(p)))
-            .map_err(|_| Error::OutOfMemory)
+        #[cfg(feature = "rayon")]
+        {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(threads.max(1))
+                .thread_name(|i| format!("cadmus-worker-{i}"))
+                .build()
+                .map(|p| ThreadPool(Arc::new(p)))
+                .map_err(|_| Error::OutOfMemory)
+        }
+        #[cfg(not(feature = "rayon"))]
+        {
+            let _ = threads;
+            Ok(ThreadPool(Arc::new(())))
+        }
     }
 
-    /// How many worker threads the pool has.
+    /// How many worker threads the pool has (0 without the `rayon` feature).
     pub fn threads(&self) -> usize {
-        self.0.current_num_threads()
+        #[cfg(feature = "rayon")]
+        {
+            self.0.current_num_threads()
+        }
+        #[cfg(not(feature = "rayon"))]
+        {
+            0
+        }
     }
 }
 
@@ -154,12 +178,19 @@ where
     // The caller works too; the pool's workers join as they are free, and one that comes after
     // the chunks are gone returns at once.
     let work = &work;
+    #[cfg(feature = "rayon")]
     pool.0.in_place_scope(|sc| {
         for _ in 0..want {
             sc.spawn(move |_| work());
         }
         work();
     });
+    // Not reached: a pool without workers gives `want` 0, which is the serial run above.
+    #[cfg(not(feature = "rayon"))]
+    {
+        let _ = pool;
+        work();
+    }
     budget.release_threads(want);
     match first.into_inner().unwrap_or_else(|e| e.into_inner()) {
         Some((_, e)) => Err(e),
@@ -236,7 +267,7 @@ where
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "rayon"))]
 mod tests {
     use super::*;
     use crate::Limits;
@@ -494,5 +525,34 @@ mod tests {
         assert_eq!(rows(8, 3 * MIN_WORK_PER_THREAD), 3);
         assert_eq!(rows(2, 100 * MIN_WORK_PER_THREAD), 2);
         assert_eq!(rows(1, 100 * MIN_WORK_PER_THREAD), 1);
+    }
+}
+
+#[cfg(all(test, not(feature = "rayon")))]
+mod tests {
+    use super::*;
+    use crate::Limits;
+
+    #[test]
+    fn without_rayon_everything_runs_on_the_caller() {
+        let cancel = AtomicBool::new(false);
+        let me = std::thread::current().id();
+        for pool in [None, Some(ThreadPool::new(4).unwrap())] {
+            let b = Budget::new(&Limits {
+                max_threads: 4,
+                pool,
+                ..Limits::default()
+            });
+            assert_eq!(band_count(&b, 100 * MIN_WORK_PER_THREAD, 0, 0), 1);
+            let mut data = vec![0usize; 64];
+            for_each_chunk_mut(&b, &cancel, &mut data, 1, |i, chunk| {
+                assert_eq!(std::thread::current().id(), me);
+                chunk[0] = i;
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(data, (0..64).collect::<Vec<_>>());
+            assert_eq!((b.peak_threads(), b.used()), (1, 0));
+        }
     }
 }

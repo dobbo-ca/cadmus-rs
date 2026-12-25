@@ -35,6 +35,10 @@ RUN --mount=type=cache,id=cadmus-rs-registry,target=/usr/local/cargo/registry --
     cargo fmt --check
 RUN --mount=type=cache,id=cadmus-rs-registry,target=/usr/local/cargo/registry --mount=type=cache,id=cadmus-rs-target-ci,target=/src/target \
     cargo clippy --locked --all-targets -- -D warnings
+# Without the `rayon` feature: everything compiles, and the serial path passes its test.
+RUN --mount=type=cache,id=cadmus-rs-registry,target=/usr/local/cargo/registry --mount=type=cache,id=cadmus-rs-target-ci,target=/src/target \
+    cargo clippy --locked --all-targets --no-default-features -- -D warnings \
+    && cargo test --locked --no-default-features --lib -- par::
 RUN --mount=type=cache,id=cadmus-rs-registry,target=/usr/local/cargo/registry --mount=type=cache,id=cadmus-rs-target-ci,target=/src/target \
     cargo test --locked -- --nocapture
 RUN --mount=type=cache,id=cadmus-rs-registry,target=/usr/local/cargo/registry --mount=type=cache,id=cadmus-rs-target-ci,target=/src/target \

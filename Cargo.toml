@@ -7,9 +7,14 @@ license = "Apache-2.0"
 description = "Pure Rust OCR engine: Tesseract LSTM models, image preprocessing and recognition. Rust port of dobbo-ca/cadmus."
 publish = false
 
+[features]
+default = ["rayon"]
+# The worker pool. Without it every call runs on the calling thread.
+rayon = ["dep:rayon"]
+
 [dependencies]
 # Worker pool: the caller's, the crate's lazy shared one, or a call's own. See docs/dependencies.md.
-rayon = "1.11"
+rayon = { version = "1.11", optional = true }
 
 # The tests run the real LSTM over a corpus of lines; unoptimized that takes far too long. Debug
 # assertions and overflow checks stay on.
