@@ -206,6 +206,34 @@ fn activation_symmetry_and_saturation() {
     assert_eq!(logistic(-1.5), 1.0 - logistic(1.5));
 }
 
+/// The in-place forms work on four values at a time. They must give the bits of `tanh` and
+/// `logistic` at every table step, between the steps, at both signs of zero, past the saturation
+/// point, for NaN, and at every place in a group of four and in the tail.
+#[test]
+fn activations_in_place_match_the_scalar_functions_to_the_bit() {
+    let mut xs = Vec::new();
+    // Quarter steps of the table, and the doubles on both sides of each, to past saturation.
+    for i in 0..=4 * 4100 {
+        let x = f64::from(i) / 1024.0;
+        for x in [x.next_down(), x, x.next_up()] {
+            xs.extend([x, -x]);
+        }
+    }
+    for x in [1e300, f64::INFINITY, f64::MIN_POSITIVE, 5e-324, f64::NAN] {
+        xs.extend([x, -x]);
+    }
+    for skip in 0..8 {
+        let xs = &xs[skip..];
+        let (mut t, mut l) = (xs.to_vec(), xs.to_vec());
+        tanh_in_place(&mut t);
+        logistic_in_place(&mut l);
+        for ((&x, t), l) in xs.iter().zip(t).zip(l) {
+            assert_eq!(t.to_bits(), tanh(x).to_bits(), "tanh({x:e})");
+            assert_eq!(l.to_bits(), logistic(x).to_bits(), "logistic({x:e})");
+        }
+    }
+}
+
 #[test]
 fn tanh_is_the_interpolated_table_not_libm() {
     let mut max_diff = 0f64;

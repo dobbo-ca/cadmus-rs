@@ -51,16 +51,55 @@ pub fn logistic(x: f64) -> f64 {
     l0 + (l1 - l0) * (x - i as f64)
 }
 
+/// The interpolation of `tanh` and `logistic` for four values `x >= 0` (or NaN) at once.
+///
+/// Each step runs over all four before the next, and there is no branch, so the compiler can use
+/// vector registers and the four table reads overlap.
+#[inline(always)]
+fn lookup4(table: &[f64; TABLE_SIZE], x: [f64; 4]) -> [f64; 4] {
+    let x = x.map(|x| x * TABLE_SCALE);
+    // A NaN reads entries 0 and 1 and stays a NaN. An `x` past the table is replaced below.
+    let i = x.map(|x| (x as usize).min(TABLE_SIZE - 2));
+    let y0 = i.map(|i| table[i]);
+    let y1 = i.map(|i| table[i + 1]);
+    std::array::from_fn(|k| {
+        let y = y0[k] + (y1[k] - y0[k]) * (x[k] - i[k] as f64);
+        if x[k] >= (TABLE_SIZE - 1) as f64 {
+            1.0
+        } else {
+            y
+        }
+    })
+}
+
 /// `FuncInplace<GFunc>`. A NaN element stays NaN (see [`tanh`]).
 pub fn tanh_in_place(v: &mut [f64]) {
-    for x in v {
+    let (fours, rest) = v.as_chunks_mut::<4>();
+    for x in fours {
+        let negative = x.map(|x| x < 0.0);
+        let y = lookup4(
+            &TANH_TABLE,
+            std::array::from_fn(|k| if negative[k] { -x[k] } else { x[k] }),
+        );
+        *x = std::array::from_fn(|k| if negative[k] { -y[k] } else { y[k] });
+    }
+    for x in rest {
         *x = tanh(*x);
     }
 }
 
 /// `FuncInplace<FFunc>`. A NaN element stays NaN (see [`logistic`]).
 pub fn logistic_in_place(v: &mut [f64]) {
-    for x in v {
+    let (fours, rest) = v.as_chunks_mut::<4>();
+    for x in fours {
+        let negative = x.map(|x| x < 0.0);
+        let y = lookup4(
+            &LOGISTIC_TABLE,
+            std::array::from_fn(|k| if negative[k] { -x[k] } else { x[k] }),
+        );
+        *x = std::array::from_fn(|k| if negative[k] { 1.0 - y[k] } else { y[k] });
+    }
+    for x in rest {
         *x = logistic(*x);
     }
 }
