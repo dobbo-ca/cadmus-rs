@@ -221,12 +221,24 @@ impl Matrix {
                 u.len()
             )));
         }
-        let n = v.len().min(self.outputs);
-        dot_rows(
-            &self.w[..n * (self.inputs + 1)],
-            &u[..self.inputs],
-            &mut v[..n],
-        );
+        let stride = self.inputs + 1;
+        let n = self.outputs.min(v.len());
+        let u = &u[..self.inputs];
+        // Each row's sum keeps its own order of additions, but one f64 sum can only start an
+        // addition when the last one is done; eight rows side by side keep the adders busy.
+        let (eights, rest) = v[..n].as_chunks_mut::<8>();
+        let done = 8 * eights.len();
+        for (out, block) in eights.iter_mut().zip(self.w.chunks_exact(8 * stride)) {
+            let mut rows = block.chunks_exact(stride);
+            *out = dot8(std::array::from_fn(|_| rows.next().unwrap_or_default()), u);
+        }
+        for (out, row) in rest.iter_mut().zip(self.w.chunks_exact(stride).skip(done)) {
+            let mut total = 0.0f64;
+            for (&w, &x) in row.iter().zip(u) {
+                total += w * x;
+            }
+            *out = total + row[self.inputs];
+        }
         Ok(())
     }
 
@@ -261,51 +273,31 @@ impl Matrix {
     }
 }
 
-/// The rows `dot_rows` sums side by side.
-const DOT_ROWS: usize = 8;
-
-/// `v[i] = sum_j w[i][j]*u[j] + w[i][u.len()]`, where `w` holds exactly the `v.len()` rows.
-///
-/// Each row is summed in the order of `j`, one term at a time, as Tesseract does: the order is part
-/// of the result. That makes one row wait for its own additions, so `DOT_ROWS` rows are summed
-/// together, and `u` is taken four at a time so that the compiler can use vector registers.
-fn dot_rows(w: &[f64], u: &[f64], v: &mut [f64]) {
-    let n = u.len();
-    let stride = n + 1;
-    let (u4, ur) = u.as_chunks::<4>();
-    let (blocks, last) = v.as_chunks_mut::<DOT_ROWS>();
-    let (block_w, last_w) = w.split_at(blocks.len() * DOT_ROWS * stride);
-    for (out, w) in blocks
-        .iter_mut()
-        .zip(block_w.chunks_exact(DOT_ROWS * stride))
-    {
-        let rows: [(&[[f64; 4]], &[f64]); DOT_ROWS] =
-            std::array::from_fn(|k| w[k * stride..][..n].as_chunks::<4>());
-        let fours: [&[[f64; 4]]; DOT_ROWS] = std::array::from_fn(|k| &rows[k].0[..u4.len()]);
-        let mut total = [0.0f64; DOT_ROWS];
-        for (j, x) in u4.iter().enumerate() {
-            let q: [[f64; 4]; DOT_ROWS] = std::array::from_fn(|k| fours[k][j]);
-            for c in 0..4 {
-                for k in 0..DOT_ROWS {
-                    total[k] += q[k][c] * x[c];
-                }
+/// The dot products of `u` with eight rows of `u.len() + 1` weights, each plus its bias (the last
+/// weight). Every sum adds its products in column order, as Tesseract's does. The columns are
+/// taken two at a time, so that the compiler loads two weights at once and keeps the eight sums in
+/// vector registers.
+#[inline]
+fn dot8(rows: [&[f64]; 8], u: &[f64]) -> [f64; 8] {
+    let (pairs, odd) = u.as_chunks::<2>();
+    let [a, b, c, d, e, f, g, h] = rows.map(|r| r.as_chunks::<2>().0);
+    let mut total = [0.0f64; 8];
+    let columns = pairs.iter().zip(a).zip(b).zip(c).zip(d);
+    for ((((((((x, a), b), c), d), e), f), g), h) in columns.zip(e).zip(f).zip(g).zip(h) {
+        let w = [a, b, c, d, e, f, g, h];
+        for i in 0..2 {
+            for (t, w) in total.iter_mut().zip(w) {
+                *t += w[i] * x[i];
             }
         }
-        for k in 0..DOT_ROWS {
-            for (w, x) in rows[k].1.iter().zip(ur) {
-                total[k] += w * x;
-            }
-            out[k] = total[k] + w[k * stride + n];
-        }
     }
-    // The last rows, fewer than `DOT_ROWS`, one at a time.
-    for (out, row) in last.iter_mut().zip(last_w.chunks_exact(stride)) {
-        let mut total = 0.0f64;
-        for (w, x) in row[..n].iter().zip(u) {
-            total += w * x;
+    for (t, row) in total.iter_mut().zip(rows) {
+        if let [x] = odd {
+            *t += row[u.len() - 1] * x;
         }
-        *out = total + row[n];
+        *t += row[u.len()];
     }
+    total
 }
 
 /// `IntCastRounded` (half away from zero) and `ClipToRange` to -127..=127, as
