@@ -31,6 +31,6 @@ the next night), `arm64`, `parity` and `parity-arm64`, plus Semgrep. All of them
 `workflow_dispatch` (`gh workflow run ci.yml --ref <branch>`). Nothing is tested again on the push to
 `main`; `.github/workflows/ci-cache.yml` only warms the layer cache there.
 `arm64` runs the `--lib` tests filtered to `nn::`, `imaging::`, `recog::`
-and `tessdata::network` natively on an arm64 runner (`ubuntu-24.04-arm`; there is no SIMD tier, so
+and `tessdata::network` natively on an arm64 runner (`ubuntu-24.04-arm`; there is no SIMD tier on aarch64, so
 one run, and without the model, whose tests skip); `parity` and `parity-arm64` are described
 in [parity.md](parity.md).

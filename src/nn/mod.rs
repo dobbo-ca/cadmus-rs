@@ -257,18 +257,7 @@ impl Matrix {
                 )));
             }
         };
-        let rows = m.w.chunks_exact(self.inputs + 1).zip(&m.scales);
-        for (out, (row, scale)) in v.iter_mut().zip(rows) {
-            let Some((&bias, row)) = row.split_last() else {
-                continue;
-            };
-            // An integer sum has no order to keep, so the compiler can vectorize the loop.
-            let mut sum = i32::from(bias) * 127;
-            for (&w, &x) in row.iter().zip(u) {
-                sum = sum.wrapping_add(i32::from(w) * i32::from(x));
-            }
-            *out = f64::from(sum) * scale;
-        }
+        dot_i8(&m.w, &m.scales, &u[..self.inputs], v);
         Ok(())
     }
 }
@@ -298,6 +287,42 @@ fn dot8(rows: [&[f64]; 8], u: &[f64]) -> [f64; 8] {
         *t += row[u.len()];
     }
     total
+}
+
+/// `dot_rows_i8`, built for AVX2 where the CPU has it.
+fn dot_i8(w: &[i8], scales: &[f64], u: &[i8], v: &mut [f64]) {
+    #[cfg(target_arch = "x86_64")]
+    if std::arch::is_x86_feature_detected!("avx2") {
+        // SAFETY: the only requirement of `dot_rows_i8_avx2` is a CPU with AVX2, checked above.
+        #[allow(unsafe_code)]
+        return unsafe { dot_rows_i8_avx2(w, scales, u, v) };
+    }
+    dot_rows_i8(w, scales, u, v);
+}
+
+/// `v[i] = (sum_j w[i][j]*u[j] + 127*w[i][u.len()]) * scales[i]`, over as many rows as `w`,
+/// `scales` and `v` all have.
+#[inline(always)]
+fn dot_rows_i8(w: &[i8], scales: &[f64], u: &[i8], v: &mut [f64]) {
+    let rows = w.chunks_exact(u.len() + 1).zip(scales);
+    for (out, (row, scale)) in v.iter_mut().zip(rows) {
+        let Some((&bias, row)) = row.split_last() else {
+            continue;
+        };
+        // An integer sum has no order to keep, so the compiler can vectorize the loop.
+        let mut sum = i32::from(bias) * 127;
+        for (&w, &x) in row.iter().zip(u) {
+            sum = sum.wrapping_add(i32::from(w) * i32::from(x));
+        }
+        *out = f64::from(sum) * scale;
+    }
+}
+
+/// The same code, which the compiler vectorizes with 256-bit registers here.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+fn dot_rows_i8_avx2(w: &[i8], scales: &[f64], u: &[i8], v: &mut [f64]) {
+    dot_rows_i8(w, scales, u, v);
 }
 
 /// `IntCastRounded` (half away from zero) and `ClipToRange` to -127..=127, as

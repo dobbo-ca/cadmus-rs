@@ -82,7 +82,7 @@ RUN --mount=type=cache,id=cadmus-rs-registry,target=/usr/local/cargo/registry --
 
 # aarch64 tests, built and run natively (the arm64 job runs on an arm64 runner). The model is not
 # fetched, so the tests that need it skip; the arithmetic they pin is compared with Go by the
-# parity job. There is no SIMD tier, so there is one run, of only the tests that
+# parity job. There is no SIMD tier on aarch64, so there is one run, of only the tests that
 # the target changes: the float code, where aarch64 fuses multiply-adds and rounds differently
 # (nn:: holds the activation functions and the matrix kernels, imaging:: the scaling and
 # thresholding, recog:: the normalization, beam search and the forward pass on a synthetic network).

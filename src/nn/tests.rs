@@ -94,6 +94,41 @@ fn dot_vector_sums_every_row_in_input_order() {
     }
 }
 
+/// Both builds of the int8 kernel, the baseline one and the one `dot_vector_i8` picks for this
+/// CPU (AVX2 where it has it), give the integer sum times the scale, at every count of rows and
+/// inputs around the vector widths.
+#[test]
+fn dot_vector_i8_is_the_same_on_every_tier() {
+    let rand = Rand::new(7);
+    let draw = move || (rand.int_rand() % 256 - 128) as i8;
+    for outputs in [1, 3, 8] {
+        for inputs in (0..70).chain([127, 128, 129, 512]) {
+            let w: Vec<i8> = (0..outputs * (inputs + 1)).map(|_| draw()).collect();
+            let u: Vec<i8> = (0..inputs).map(|_| draw()).collect();
+            let scales: Vec<f64> = (0..outputs).map(|i| 0.1 + i as f64 / 7.0).collect();
+            let want: Vec<f64> = w
+                .chunks_exact(inputs + 1)
+                .zip(&scales)
+                .map(|(row, scale)| {
+                    let sum: i32 = row[..inputs]
+                        .iter()
+                        .zip(&u)
+                        .map(|(&w, &x)| i32::from(w) * i32::from(x))
+                        .sum();
+                    f64::from(sum + i32::from(row[inputs]) * 127) * scale
+                })
+                .collect();
+            let mut v = vec![0.0; outputs];
+            dot_rows_i8(&w, &scales, &u, &mut v);
+            assert_eq!(v, want, "baseline {outputs}x{inputs}");
+            let m = Matrix::new_int8(outputs, inputs, w, scales, &bud()).unwrap();
+            let mut v = vec![0.0; outputs];
+            m.dot_vector_i8(&u, &mut v).unwrap();
+            assert_eq!(v, want, "dispatched {outputs}x{inputs}");
+        }
+    }
+}
+
 #[test]
 fn stride_map_raster_order() {
     let m = sm(3, 4);
