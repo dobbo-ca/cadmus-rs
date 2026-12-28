@@ -22,8 +22,9 @@ lexicon walks) and
 whose public fields disagree with its data). The real eng network takes about a second to run a
 line, so the recognizer targets use a mini model: the real model's charset, recoder and dawgs
 around a network of a few hundred weights, built in `tests/fuzz/fuzz_targets/common.rs` (`recognize`
-uses the real model for 1 input in 32, when bits 3-7 of the mode byte are set). There is no SIMD
-kernel, so no differential target; `fuzz-arm64` runs `imaging` and `threads` natively on an arm64
+uses the real model for 1 input in 32, when bits 3-7 of the mode byte are set). The AVX2 int8
+kernel has no differential target: the test `dot_vector_i8_is_the_same_on_every_tier` in
+`src/nn/tests.rs` compares the tiers; `fuzz-arm64` runs `imaging` and `threads` natively on an arm64
 runner (`ubuntu-24.04-arm`), with the same `cargo +nightly fuzz run` as the x86_64 job. Seeds are in `tests/fuzz/seeds/<target>`:
 the components of the eng model, heads of the line corpus and small hand-made inputs (the Go repo
 has no fuzz seeds). `.github/workflows/fuzz.yml` runs them weekly (Saturday 18:23 UTC) and on dispatch, 600 s per
