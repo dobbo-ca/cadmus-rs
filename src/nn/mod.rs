@@ -221,15 +221,12 @@ impl Matrix {
                 u.len()
             )));
         }
-        let stride = self.inputs + 1;
-        for (i, out) in v.iter_mut().enumerate().take(self.outputs) {
-            let row = &self.w[i * stride..(i + 1) * stride];
-            let mut total = 0.0f64;
-            for j in 0..self.inputs {
-                total += row[j] * u[j];
-            }
-            *out = total + row[self.inputs];
-        }
+        let n = v.len().min(self.outputs);
+        dot_rows(
+            &self.w[..n * (self.inputs + 1)],
+            &u[..self.inputs],
+            &mut v[..n],
+        );
         Ok(())
     }
 
@@ -261,6 +258,53 @@ impl Matrix {
             *out = f64::from(sum) * scale;
         }
         Ok(())
+    }
+}
+
+/// The rows `dot_rows` sums side by side.
+const DOT_ROWS: usize = 8;
+
+/// `v[i] = sum_j w[i][j]*u[j] + w[i][u.len()]`, where `w` holds exactly the `v.len()` rows.
+///
+/// Each row is summed in the order of `j`, one term at a time, as Tesseract does: the order is part
+/// of the result. That makes one row wait for its own additions, so `DOT_ROWS` rows are summed
+/// together, and `u` is taken four at a time so that the compiler can use vector registers.
+fn dot_rows(w: &[f64], u: &[f64], v: &mut [f64]) {
+    let n = u.len();
+    let stride = n + 1;
+    let (u4, ur) = u.as_chunks::<4>();
+    let (blocks, last) = v.as_chunks_mut::<DOT_ROWS>();
+    let (block_w, last_w) = w.split_at(blocks.len() * DOT_ROWS * stride);
+    for (out, w) in blocks
+        .iter_mut()
+        .zip(block_w.chunks_exact(DOT_ROWS * stride))
+    {
+        let rows: [(&[[f64; 4]], &[f64]); DOT_ROWS] =
+            std::array::from_fn(|k| w[k * stride..][..n].as_chunks::<4>());
+        let fours: [&[[f64; 4]]; DOT_ROWS] = std::array::from_fn(|k| &rows[k].0[..u4.len()]);
+        let mut total = [0.0f64; DOT_ROWS];
+        for (j, x) in u4.iter().enumerate() {
+            let q: [[f64; 4]; DOT_ROWS] = std::array::from_fn(|k| fours[k][j]);
+            for c in 0..4 {
+                for k in 0..DOT_ROWS {
+                    total[k] += q[k][c] * x[c];
+                }
+            }
+        }
+        for k in 0..DOT_ROWS {
+            for (w, x) in rows[k].1.iter().zip(ur) {
+                total[k] += w * x;
+            }
+            out[k] = total[k] + w[k * stride + n];
+        }
+    }
+    // The last rows, fewer than `DOT_ROWS`, one at a time.
+    for (out, row) in last.iter_mut().zip(last_w.chunks_exact(stride)) {
+        let mut total = 0.0f64;
+        for (w, x) in row[..n].iter().zip(u) {
+            total += w * x;
+        }
+        *out = total + row[n];
     }
 }
 
