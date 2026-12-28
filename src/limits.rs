@@ -1,8 +1,9 @@
 use crate::Error;
+use crate::imaging::check_cancel;
 use crate::par::{self, ThreadPool};
 use std::ops::{Deref, DerefMut};
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 /// Resource limits for one call. Go had none; the defaults follow the cadmus memory-limits
 /// guide (docs/guides/memory-limits.md): a 64 MiB model, a 1<<27 pixel plane.
@@ -354,13 +355,19 @@ impl Budget {
     /// `Error::AllocLimit` over `max_alloc` (or on overflow), `Error::OutOfMemory` if the
     /// allocator refuses.
     pub fn buf<T: Clone>(&self, n: usize, v: T) -> Result<Buf<'_, T>, Error> {
+        let mut out = self.empty_buf(n)?;
+        out.v.resize(n, v);
+        Ok(out)
+    }
+
+    /// `buf` before its values are written: charged, with room for `n` (see [`Buf::init`]).
+    pub(crate) fn empty_buf<T>(&self, n: usize) -> Result<Buf<'_, T>, Error> {
         let bytes = n
             .checked_mul(std::mem::size_of::<T>())
             .ok_or(Error::AllocLimit)?;
         let hold = self.hold(bytes)?;
         let mut out = Vec::new();
         out.try_reserve_exact(n).map_err(|_| Error::OutOfMemory)?;
-        out.resize(n, v);
         Ok(Buf {
             v: out,
             _hold: hold,
@@ -389,6 +396,18 @@ pub struct Buf<'a, T> {
     // The vec is the first field, so it is freed before the charge is released.
     v: Vec<T>,
     _hold: Hold<'a>,
+}
+
+impl<T: Clone> Buf<'_, T> {
+    /// Grows the vec to `n` copies of `v`, the length it was made with, looking at `cancel`
+    /// between blocks: the first write of a large buffer takes milliseconds.
+    pub(crate) fn init(&mut self, n: usize, v: T, cancel: &AtomicBool) -> Result<(), Error> {
+        while self.v.len() < n {
+            check_cancel(cancel)?;
+            self.v.resize(n.min(self.v.len() + (1 << 16)), v.clone());
+        }
+        Ok(())
+    }
 }
 
 impl<T> Deref for Buf<'_, T> {
