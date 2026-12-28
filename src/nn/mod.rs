@@ -318,11 +318,30 @@ fn dot_rows_i8(w: &[i8], scales: &[f64], u: &[i8], v: &mut [f64]) {
     }
 }
 
-/// The same code, which the compiler vectorizes with 256-bit registers here.
+/// `dot_rows_i8` for AVX2: four rows at a time, which share the loads of `u`. The baseline build
+/// stays a row at a time, as the compiler does not vectorize this form without AVX2.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 fn dot_rows_i8_avx2(w: &[i8], scales: &[f64], u: &[i8], v: &mut [f64]) {
-    dot_rows_i8(w, scales, u, v);
+    let n = u.len();
+    let stride = n + 1;
+    let rows = v.len().min(scales.len());
+    let (fours, last) = v[..rows].as_chunks_mut::<4>();
+    let done = fours.len() * 4;
+    let blocks = w.chunks_exact(4 * stride).zip(scales.as_chunks::<4>().0);
+    for (out, (w, scale)) in fours.iter_mut().zip(blocks) {
+        let row: [&[i8]; 4] = std::array::from_fn(|k| &w[k * stride..][..n]);
+        let mut sum: [i32; 4] = std::array::from_fn(|k| i32::from(w[k * stride + n]) * 127);
+        let terms = u.iter().zip(row[0]).zip(row[1]).zip(row[2]).zip(row[3]);
+        for ((((&x, &a), &b), &c), &d) in terms {
+            for (sum, w) in sum.iter_mut().zip([a, b, c, d]) {
+                *sum = sum.wrapping_add(i32::from(w) * i32::from(x));
+            }
+        }
+        *out = std::array::from_fn(|k| f64::from(sum[k]) * scale[k]);
+    }
+    // The last rows, fewer than four.
+    dot_rows_i8(&w[done * stride..], &scales[done..], u, last);
 }
 
 /// `IntCastRounded` (half away from zero) and `ClipToRange` to -127..=127, as
