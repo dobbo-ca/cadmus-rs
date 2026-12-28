@@ -60,6 +60,40 @@ fn matrix_dot_vector_does_not_fuse_multiply_add() {
     assert_ne!(fused, unfused);
 }
 
+/// `dot_vector` sums several rows and four inputs at a time. Every row must still be the sum in
+/// the order of the inputs, to the bit, at every count of rows and inputs around those widths, and
+/// for a `v` shorter or longer than the matrix.
+#[test]
+fn dot_vector_sums_every_row_in_input_order() {
+    let rand = Rand::new(7);
+    // Mixed magnitudes, so that any other order of the additions changes the last bits.
+    let draw = move || rand.signed_rand(1.0) * 2f64.powi(rand.int_rand() % 40 - 20);
+    for outputs in [1, 2, 7, 8, 9, 15, 16, 17, 24, 25] {
+        for inputs in [0, 1, 3, 4, 5, 7, 8, 9, 63, 64, 65] {
+            let w: Vec<f64> = (0..outputs * (inputs + 1)).map(|_| draw()).collect();
+            let u: Vec<f64> = (0..inputs + 1).map(|_| draw()).collect();
+            let m = Matrix::new(outputs, inputs, w.clone(), &Limits::default()).unwrap();
+            for len in [0, 1, outputs - 1, outputs, outputs + 3] {
+                let mut v = vec![42.0; len];
+                m.dot_vector(&u, &mut v).unwrap();
+                for (i, got) in v.iter().enumerate() {
+                    let want = if i < outputs {
+                        let row = &w[i * (inputs + 1)..][..inputs + 1];
+                        row[..inputs]
+                            .iter()
+                            .zip(&u)
+                            .fold(0.0, |t, (w, x)| t + w * x)
+                            + row[inputs]
+                    } else {
+                        42.0
+                    };
+                    assert_eq!(got.to_bits(), want.to_bits(), "{outputs}x{inputs} row {i}");
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn stride_map_raster_order() {
     let m = sm(3, 4);
