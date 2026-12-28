@@ -7,8 +7,8 @@ cannot reuse worker threads for jobs that borrow short-lived buffers (`std::thre
 start and join its threads on every call, tens of microseconds each, and the code that used it
 started a scope for every `FullyConnected` layer of a recognition and for every stage of a
 multi-stage imaging call), and rayon's scoped pool does. It backs the caller's `Limits::pool`, the
-lazy shared pool and a call's own fallback workers (see [limits.md](limits.md)). This crate stays
-`#![forbid(unsafe_code)]`; the `unsafe` inside rayon is rayon's own. The crate uses only
+lazy shared pool and a call's own fallback workers (see [limits.md](limits.md)). The pool needs no
+`unsafe` in this crate; the `unsafe` inside rayon is rayon's own. The crate uses only
 `ThreadPool::in_place_scope` and `broadcast` (the latter in tests).
 
 It is optional: the feature `rayon` is on by default, and with `default-features = false` the crate
