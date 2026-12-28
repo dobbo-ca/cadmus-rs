@@ -1496,3 +1496,16 @@ fn sauvola_agrees_with_direct_sums_at_every_chunk_edge() {
         }
     }
 }
+
+#[test]
+fn sauvola_reports_a_small_budget_before_a_set_cancel_flag() {
+    // 100x100 with a window of 5 has integral images of 106x106 cells.
+    let g = bm(100, 100, 8);
+    let set = AtomicBool::new(true);
+    let small = Limits {
+        max_alloc: 106 * 106 * 4,
+        ..lim()
+    };
+    assert_eq!(sauvola(&g, 5, 0.34, &small, &set), Err(Error::AllocLimit));
+    assert_eq!(sauvola(&g, 5, 0.34, &lim(), &set), Err(Error::Cancelled));
+}

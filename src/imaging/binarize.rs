@@ -177,12 +177,16 @@ pub(crate) fn sauvola_in(
     let border = half + 1;
     let (pw, ph) = (gray.width + 2 * border, gray.height + 2 * border);
     budget.limits().check_plane(pw, ph)?;
-    let mut sums = budget.buf(pw * ph, 0u32)?;
-    let mut squares = budget.buf(pw * ph, 0f64)?;
+    // Both are charged, with the row list below, before the first look at `cancel`, so that a
+    // budget too small for them is reported even if `cancel` is set.
+    let mut sums = budget.empty_buf(pw * ph)?;
+    let mut squares = budget.empty_buf(pw * ph)?;
     {
         // Each row holds its own running sums for now.
         type Row<'a> = (&'a mut [u32], &'a mut [f64]);
         let _rows_hold = budget.hold(ph.saturating_mul(std::mem::size_of::<Row>()))?;
+        sums.init(pw * ph, 0u32, cancel)?;
+        squares.init(pw * ph, 0f64, cancel)?;
         let mut rows: Vec<Row> = sums.chunks_mut(pw).zip(squares.chunks_mut(pw)).collect();
         par::for_each_row_mut(budget, cancel, pw * ph, &mut rows, 1, |y, row| {
             let (rs_row, rq_row) = &mut row[0];
