@@ -3,7 +3,7 @@
 ## Tests
 
 The Go repo has 189 test functions (nn 36, imaging 58, tessdata 52, dict 6, recog 29, cadmusdump
-7, and `internal/nofma_test.go` 1, not ported); the Rust crate has 215 `#[test]` functions (nn 49, imaging 53, tessdata 36, dict 8, recog 32,
+7, and `internal/nofma_test.go` 1, not ported); the Rust crate has 217 `#[test]` functions (nn 51, imaging 53, tessdata 36, dict 8, recog 32,
 cadmusdump 6, and `limits` 9 and `par` 10, all in `src/`, 1 in `tests/limits_peak.rs`, 4 in
 `tests/threads.rs`, 1 in `tests/shared_pool.rs` and 6 in `tests/reuse_alloc.rs`: a reused `Workspace` against fresh calls, its zero-allocation call, its `max_alloc` rules and its forced warm retry), plus
 the doc-tests: the crate docs and the code blocks of the README are compiled, so they cannot go

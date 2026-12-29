@@ -38,14 +38,15 @@ RUSTFLAGS="-C target-cpu=x86-64-v4 -C target-feature=+false-deps-tzcnt,+false-de
   know of, so here the flags are most likely a no-op; they are in the recommendation so that every
   crate of a worker is built the same way. rustc warns that it does not know the two features and
   passes them to LLVM, which does.
-- The int8 matrix product (tessdata_fast models) does not need the flags: it is also built for AVX2
-  and picked at run time where the CPU has it, on every x86_64 build.
-- The output does not change. The float math has no SIMD tier and no runtime dispatch; it
-  is written so that it is byte-identical to Go ([float-math.md](float-math.md)), and LLVM never
-  fuses a multiply and an add into an FMA unless the source asks for one, whatever `target-cpu`
-  says. Where it does ask (`f64::mul_add` in the ported `math.Exp`), a v4 build makes it one FMA
-  instruction instead of the libm `fma` call of the default x86_64 build; both round once, so the
-  result is the same. The real-file gate ([quality.md](quality.md)) runs an oracle built with these flags and
+- The hot kernels of the LSTM do not need the flags: the float and int8 matrix products, `tanh`,
+  `logistic` and the softmax are also built for AVX2 and FMA and picked at run time where the CPU
+  has both, on every x86_64 build. A CPU without them runs the baseline build of the same code.
+- The output does not change. The float math is written so that it is byte-identical to Go
+  ([float-math.md](float-math.md)), and LLVM never fuses a multiply and an add into an FMA unless
+  the source asks for one, whatever `target-cpu` or `target_feature` says. Where it does ask
+  (`f64::mul_add` in the ported `math.Exp`), the AVX2 build and a v4 build make it one FMA
+  instruction instead of the libm `fma` call of the baseline code; both round once, so the result
+  is the same. The real-file gate ([quality.md](quality.md)) runs an oracle built with these flags and
   holds it to the Go output byte for byte.
 - aarch64: do not set any of these flags (they are x86 only). The default aarch64 target already
   has NEON; `lto`, `codegen-units` and `panic` apply as above. To run on arm64 machines too, build

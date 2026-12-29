@@ -1023,3 +1023,83 @@ fn lstm_rejects_a_mix_of_int8_and_float_gates() {
     let e = Lstm::new("L", 1, 2, false, g).unwrap_err();
     assert!(e.to_string().contains("mixes"), "{e}");
 }
+
+/// The float kernels `dot_vector`, `tanh_in_place`, `logistic_in_place` and `softmax_in_place` pick
+/// for this CPU (AVX2 and FMA where it has them) give the bits of the baseline build, at every count
+/// around the vector widths.
+#[test]
+fn float_kernels_are_the_same_on_every_tier() {
+    // NaN payloads are not compared.
+    let bits = |v: &[f64]| -> Vec<u64> {
+        v.iter()
+            .map(|x| if x.is_nan() { u64::MAX } else { x.to_bits() })
+            .collect()
+    };
+    let special = [
+        0.0,
+        -0.0,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NAN,
+        f64::MIN_POSITIVE / 2.0,
+        4095.0 / 256.0,
+        -4095.0 / 256.0,
+        1e308,
+    ];
+    let rand = Rand::new(11);
+    let draw = |i: usize| match i % 5 {
+        4 => special[i / 5 % special.len()],
+        _ => rand.signed_rand(20.0),
+    };
+    type Kernel = fn(&mut [f64]);
+    let kernels: [(Kernel, Kernel); 3] = [
+        (tanh_in_place, funcs::tanh_fours),
+        (logistic_in_place, funcs::logistic_fours),
+        (softmax_in_place, funcs::softmax_each),
+    ];
+    for n in (0..70).chain([127, 128, 129, 1000]) {
+        let v: Vec<f64> = (0..n).map(draw).collect();
+        for (k, (picked, baseline)) in kernels.iter().enumerate() {
+            let (mut a, mut b) = (v.clone(), v.clone());
+            picked(&mut a);
+            baseline(&mut b);
+            assert_eq!(bits(&a), bits(&b), "kernel {k}, {n} values");
+        }
+    }
+    for outputs in [1, 7, 8, 9, 16, 17] {
+        for inputs in (0..20).chain([127, 128, 129]) {
+            let w: Vec<f64> = (0..outputs * (inputs + 1))
+                .map(|_| rand.signed_rand(3.0))
+                .collect();
+            let u: Vec<f64> = (0..inputs).map(|_| rand.signed_rand(3.0)).collect();
+            let (mut a, mut b) = (vec![0.0; outputs], vec![0.0; outputs]);
+            dot_f64(&w, &u, &mut a);
+            dot_rows_f64(&w, &u, &mut b);
+            assert_eq!(bits(&a), bits(&b), "{outputs}x{inputs}");
+        }
+    }
+    // The softmax again over finite values only (a special one above flattens its whole vector),
+    // many times, for the FMA instructions against libm's `fma`.
+    for _ in 0..20_000 {
+        let v: Vec<f64> = (0..111).map(|_| rand.signed_rand(60.0)).collect();
+        let (mut a, mut b) = (v.clone(), v);
+        softmax_in_place(&mut a);
+        funcs::softmax_each(&mut b);
+        assert_eq!(bits(&a), bits(&b));
+    }
+}
+
+/// `maxpool_time_step` keeps the old value unless the new one is greater, so a NaN or an equal
+/// zero of the other sign does not replace it, and a NaN is not replaced.
+#[test]
+fn maxpool_keeps_the_old_value_unless_greater() {
+    let old = [1.0f32, -0.0, 0.0, f32::NAN, 1.0, 2.0, 3.0, -5.0, 7.0];
+    let new = [f32::NAN, 0.0, -0.0, 9.0, 2.0, 1.0, 3.0, -4.0, f32::INFINITY];
+    let want = [1.0, -0.0, 0.0, f32::NAN, 2.0, 2.0, 3.0, -4.0, f32::INFINITY];
+    let (mut a, mut b) = (tensor(1, 1, 9), tensor(1, 1, 9));
+    a.row_mut(0).copy_from_slice(&old);
+    b.row_mut(0).copy_from_slice(&new);
+    a.maxpool_time_step(0, &b, 0);
+    let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+    assert_eq!(bits(a.row(0)), bits(&want));
+}

@@ -83,8 +83,8 @@
 //!   next check; whatever was built is dropped and its memory released. Nothing resets the flag.
 //! - There is no global thread pool (but the lazy shared one above), cache or environment
 //!   variable that changes a limit.
-// `deny` and not `forbid`: the one `unsafe` block is the call of the AVX2 kernel in `nn`, behind the
-// run-time CPU check.
+// `deny` and not `forbid`: the one `unsafe` block is in `nn`'s `avx2_dispatch`, the call of a kernel
+// built for AVX2 and FMA behind the run-time CPU check.
 #![deny(unsafe_code)]
 #![allow(
     clippy::needless_range_loop,

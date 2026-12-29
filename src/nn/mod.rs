@@ -5,6 +5,31 @@
 //! `a * b + c`, so the products need no wrapping as they do in Go on arm64. An int8 network keeps
 //! its quantized activations (integers in -127..=127) in the same f32 [`Tensor`].
 
+/// Declares `$name`, which runs `$wide` built for AVX2 and FMA where the CPU has them, and `$base`
+/// elsewhere. Both are `#[inline(always)]`, so that `$wide` is compiled again inside the AVX2
+/// function. The two builds give the same bits: Rust never fuses `a * b + c` by itself, and a
+/// `mul_add` rounds once whether it is an instruction or a libm call.
+macro_rules! avx2_dispatch {
+    ($(#[$meta:meta])* $vis:vis fn $name:ident($($arg:ident: $ty:ty),*) = $wide:ident, $base:ident;) => {
+        $(#[$meta])*
+        $vis fn $name($($arg: $ty),*) {
+            #[cfg(target_arch = "x86_64")]
+            if std::arch::is_x86_feature_detected!("avx2")
+                && std::arch::is_x86_feature_detected!("fma")
+            {
+                #[target_feature(enable = "avx2,fma")]
+                fn avx2($($arg: $ty),*) {
+                    $wide($($arg),*)
+                }
+                // SAFETY: the only requirement of `avx2` is a CPU with AVX2 and FMA, checked above.
+                #[allow(unsafe_code)]
+                return unsafe { avx2($($arg),*) };
+            }
+            $base($($arg),*)
+        }
+    };
+}
+
 mod funcs;
 mod layers;
 #[allow(clippy::approx_constant, clippy::excessive_precision)]
@@ -221,24 +246,8 @@ impl Matrix {
                 u.len()
             )));
         }
-        let stride = self.inputs + 1;
         let n = self.outputs.min(v.len());
-        let u = &u[..self.inputs];
-        // Each row's sum keeps its own order of additions, but one f64 sum can only start an
-        // addition when the last one is done; eight rows side by side keep the adders busy.
-        let (eights, rest) = v[..n].as_chunks_mut::<8>();
-        let done = 8 * eights.len();
-        for (out, block) in eights.iter_mut().zip(self.w.chunks_exact(8 * stride)) {
-            let mut rows = block.chunks_exact(stride);
-            *out = dot8(std::array::from_fn(|_| rows.next().unwrap_or_default()), u);
-        }
-        for (out, row) in rest.iter_mut().zip(self.w.chunks_exact(stride).skip(done)) {
-            let mut total = 0.0f64;
-            for (&w, &x) in row.iter().zip(u) {
-                total += w * x;
-            }
-            *out = total + row[self.inputs];
-        }
+        dot_f64(&self.w, &u[..self.inputs], &mut v[..n]);
         Ok(())
     }
 
@@ -262,11 +271,37 @@ impl Matrix {
     }
 }
 
+avx2_dispatch! {
+    /// `dot_rows_f64`, built for AVX2 where the CPU has it.
+    fn dot_f64(w: &[f64], u: &[f64], v: &mut [f64]) = dot_rows_f64, dot_rows_f64;
+}
+
+/// `v[i] = sum_j w[i][j]*u[j] + w[i][u.len()]`, over as many rows as `w` and `v` both have.
+#[inline(always)]
+fn dot_rows_f64(w: &[f64], u: &[f64], v: &mut [f64]) {
+    let stride = u.len() + 1;
+    // Each row's sum keeps its own order of additions, but one f64 sum can only start an
+    // addition when the last one is done; eight rows side by side keep the adders busy.
+    let (eights, rest) = v.as_chunks_mut::<8>();
+    let done = 8 * eights.len();
+    for (out, block) in eights.iter_mut().zip(w.chunks_exact(8 * stride)) {
+        let mut rows = block.chunks_exact(stride);
+        *out = dot8(std::array::from_fn(|_| rows.next().unwrap_or_default()), u);
+    }
+    for (out, row) in rest.iter_mut().zip(w.chunks_exact(stride).skip(done)) {
+        let mut total = 0.0f64;
+        for (&w, &x) in row.iter().zip(u) {
+            total += w * x;
+        }
+        *out = total + row[u.len()];
+    }
+}
+
 /// The dot products of `u` with eight rows of `u.len() + 1` weights, each plus its bias (the last
 /// weight). Every sum adds its products in column order, as Tesseract's does. The columns are
 /// taken two at a time, so that the compiler loads two weights at once and keeps the eight sums in
 /// vector registers.
-#[inline]
+#[inline(always)]
 fn dot8(rows: [&[f64]; 8], u: &[f64]) -> [f64; 8] {
     let (pairs, odd) = u.as_chunks::<2>();
     let [a, b, c, d, e, f, g, h] = rows.map(|r| r.as_chunks::<2>().0);
@@ -289,15 +324,9 @@ fn dot8(rows: [&[f64]; 8], u: &[f64]) -> [f64; 8] {
     total
 }
 
-/// `dot_rows_i8`, built for AVX2 where the CPU has it.
-fn dot_i8(w: &[i8], scales: &[f64], u: &[i8], v: &mut [f64]) {
-    #[cfg(target_arch = "x86_64")]
-    if std::arch::is_x86_feature_detected!("avx2") {
-        // SAFETY: the only requirement of `dot_rows_i8_avx2` is a CPU with AVX2, checked above.
-        #[allow(unsafe_code)]
-        return unsafe { dot_rows_i8_avx2(w, scales, u, v) };
-    }
-    dot_rows_i8(w, scales, u, v);
+avx2_dispatch! {
+    /// `dot_rows_i8`, built for AVX2 where the CPU has it.
+    fn dot_i8(w: &[i8], scales: &[f64], u: &[i8], v: &mut [f64]) = dot_rows_i8_x4, dot_rows_i8;
 }
 
 /// `v[i] = (sum_j w[i][j]*u[j] + 127*w[i][u.len()]) * scales[i]`, over as many rows as `w`,
@@ -321,8 +350,8 @@ fn dot_rows_i8(w: &[i8], scales: &[f64], u: &[i8], v: &mut [f64]) {
 /// `dot_rows_i8` for AVX2: four rows at a time, which share the loads of `u`. The baseline build
 /// stays a row at a time, as the compiler does not vectorize this form without AVX2.
 #[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2")]
-fn dot_rows_i8_avx2(w: &[i8], scales: &[f64], u: &[i8], v: &mut [f64]) {
+#[inline(always)]
+fn dot_rows_i8_x4(w: &[i8], scales: &[f64], u: &[i8], v: &mut [f64]) {
     let n = u.len();
     let stride = n + 1;
     let rows = v.len().min(scales.len());
@@ -612,10 +641,9 @@ impl Tensor {
 
     /// The elementwise maximum of timestep `t` and `src`'s timestep `src_t`, in place.
     pub fn maxpool_time_step(&mut self, t: usize, src: &Tensor, src_t: usize) {
-        for (d, v) in self.row_mut(t).iter_mut().zip(src.row(src_t)) {
-            if *d < *v {
-                *d = *v;
-            }
+        // An unconditional store, so that the compiler vectorizes the loop without masked stores.
+        for (d, &v) in self.row_mut(t).iter_mut().zip(src.row(src_t)) {
+            *d = if *d < v { v } else { *d };
         }
     }
 }

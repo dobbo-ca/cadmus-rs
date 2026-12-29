@@ -72,8 +72,19 @@ fn lookup4(table: &[f64; TABLE_SIZE], x: [f64; 4]) -> [f64; 4] {
     })
 }
 
-/// `FuncInplace<GFunc>`. A NaN element stays NaN (see [`tanh`]).
-pub fn tanh_in_place(v: &mut [f64]) {
+avx2_dispatch! {
+    /// `FuncInplace<GFunc>`. A NaN element stays NaN (see [`tanh`]).
+    pub fn tanh_in_place(v: &mut [f64]) = tanh_fours, tanh_fours;
+}
+
+avx2_dispatch! {
+    /// `FuncInplace<FFunc>`. A NaN element stays NaN (see [`logistic`]).
+    pub fn logistic_in_place(v: &mut [f64]) = logistic_fours, logistic_fours;
+}
+
+/// `tanh_in_place` for the baseline target; `#[inline(always)]` for the AVX2 build of it.
+#[inline(always)]
+pub(super) fn tanh_fours(v: &mut [f64]) {
     let (fours, rest) = v.as_chunks_mut::<4>();
     for x in fours {
         let negative = x.map(|x| x < 0.0);
@@ -88,8 +99,9 @@ pub fn tanh_in_place(v: &mut [f64]) {
     }
 }
 
-/// `FuncInplace<FFunc>`. A NaN element stays NaN (see [`logistic`]).
-pub fn logistic_in_place(v: &mut [f64]) {
+/// `logistic_in_place` for the baseline target, as `tanh_fours`.
+#[inline(always)]
+pub(super) fn logistic_fours(v: &mut [f64]) {
     let (fours, rest) = v.as_chunks_mut::<4>();
     for x in fours {
         let negative = x.map(|x| x < 0.0);
@@ -104,9 +116,15 @@ pub fn logistic_in_place(v: &mut [f64]) {
     }
 }
 
-/// `SoftmaxInPlace`: not tabulated; it subtracts the maximum, clips to `[-86, 0]` and calls
-/// exp directly, with Go's `math.Exp` algorithm (below) so the result equals the Go library's.
-pub fn softmax_in_place(v: &mut [f64]) {
+avx2_dispatch! {
+    /// `SoftmaxInPlace`: not tabulated; it subtracts the maximum, clips to `[-86, 0]` and calls
+    /// exp directly, with Go's `math.Exp` algorithm (below) so the result equals the Go library's.
+    pub fn softmax_in_place(v: &mut [f64]) = softmax_each, softmax_each;
+}
+
+/// `softmax_in_place` for the baseline target, as `tanh_fours`.
+#[inline(always)]
+pub(super) fn softmax_each(v: &mut [f64]) {
     if v.is_empty() {
         return;
     }
@@ -136,6 +154,8 @@ pub fn softmax_in_place(v: &mut [f64]) {
 // Go's own `math.Exp` differs between amd64 without FMA, arm64 and the portable code in the last
 // bit; this is the amd64 FMA result, the one the parity job's Go oracle produces. See NOTICE.
 // Its argument here is in [-86, 0], so the overflow case is not needed.
+// `inline(always)`: in the AVX2 build of the softmax its `mul_add`s must become FMA instructions.
+#[inline(always)]
 pub(crate) fn go_exp(x: f64) -> f64 {
     const LOG2E: f64 = std::f64::consts::LOG2_E;
     const LN2U: f64 = 0.693147180559663;
