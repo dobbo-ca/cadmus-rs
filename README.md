@@ -3,7 +3,7 @@
 A pure Rust OCR engine: reads Tesseract `.traineddata` models directly and runs their LSTM
 recognizer. A port of [dobbo-ca/cadmus](https://github.com/dobbo-ca/cadmus) at b7fac51 (Go).
 Pure Rust, one optional dependency (`rayon`, for the worker pool: [docs/dependencies.md](docs/dependencies.md)),
-`#![deny(unsafe_code)]` with one `unsafe` block, the call of the int8 kernel built for AVX2 behind a
+`#![deny(unsafe_code)]` with one `unsafe` block, the call of a kernel built for AVX2 and FMA behind a
 run-time CPU check (and rayon's own `unsafe`).
 
 ```toml

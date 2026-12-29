@@ -7,7 +7,7 @@ that of the Go library (a line crop in, text out, matching `tesseract --psm 13`)
 page-level OCR (`Recognizer::recognize_page`, in `page`). The public surface is the five modules, as in
 Go (where they are `internal/`), plus `page`, `par` (`for_each_chunk_mut`, the pool helper the threaded
 calls use, and `ThreadPool`) and the ledger types `Budget`, `Buf` and `Hold` that `Limits` goes with.
-The one SIMD tier is AVX2 for the int8 matrix product, picked at run time.
+The one SIMD tier is AVX2 and FMA for the matrix products and the activations, picked at run time.
 
 The Go library has only internal packages, so each is a public module here: `nn` (the tensor
 runtime), `imaging`, `tessdata` (the model loader), `dict` and `recog`.
