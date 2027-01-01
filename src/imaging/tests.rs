@@ -1525,26 +1525,32 @@ fn sauvola_finds_ink_when_a_window_sum_is_over_u32() {
     assert_eq!(count_fg(&got), 400);
 }
 
-/// Scales a flat one-row image so wide that its columns, in sixteenths, need more than the 24
-/// bits of an f32: a read outside the row panics.
-fn scale_a_very_wide_row(w: usize, factor: f64) {
+/// Scales a flat image so wide that its columns, in sixteenths, need more than the 24
+/// bits of an f32: a read outside the row panics, a wrong weight changes a pixel.
+fn scale_a_very_wide_image(w: usize, h: usize, factor: f64) {
     let l = Limits {
         max_width: 1 << 25,
         ..lim()
     };
-    let src = Bitmap::from_gray8(w, 1, &vec![77; w], &l).unwrap();
+    let src = Bitmap::from_gray8(w, h, &vec![77; w * h], &l).unwrap();
     let got = scale_gray(&src, factor, &l, &nc()).unwrap();
     assert!(got.pix.iter().all(|&p| p == 77));
 }
 
 #[test]
 fn linear_interpolation_stays_inside_a_very_wide_row() {
-    scale_a_very_wide_row(1_048_577, 11.0);
+    scale_a_very_wide_image(1_048_577, 1, 11.0);
 }
 
 #[test]
 fn area_map_stays_inside_a_very_wide_row() {
-    scale_a_very_wide_row(16_777_230, 0.69);
+    scale_a_very_wide_image(16_777_230, 1, 0.69);
+}
+
+#[test]
+fn area_map_weighs_the_pixels_of_a_very_wide_image() {
+    // Three rows: one dest row is away from the edge, so its pixels are weighted.
+    scale_a_very_wide_image(16_777_216, 3, 0.69);
 }
 
 #[test]
