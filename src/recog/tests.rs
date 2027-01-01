@@ -1,7 +1,9 @@
 use super::words::{word_bounds, word_groups};
 use super::*;
 use crate::imaging::{Bitmap, Rect};
-use crate::nn::{Input, Layer, Rand, StrideMap, Tensor};
+use crate::nn::{
+    Activation, FullyConnected, Input, Layer, Matrix, Rand, Reconfig, Series, StrideMap, Tensor,
+};
 use crate::tessdata::{Recoder, parse_unicharset};
 use crate::{Budget, Limits};
 use std::sync::Arc;
@@ -807,9 +809,69 @@ fn scored_n(n: usize) -> Vec<Scored> {
 fn the_beam_is_charged_for_what_it_holds() {
     let r = synthetic();
     let b = bud();
-    let mut bufs = beam::BeamBufs::default();
-    let beam = beam::Beam::new(&r, 5, &b, &mut bufs).unwrap();
+    let (cancel, mut bufs) = (nc(), beam::BeamBufs::default());
+    let beam = beam::Beam::new(&r, 5, &b, &cancel, &mut bufs).unwrap();
     // 5 outputs: 8 bytes of unichar id and 1 of flag each, and the room for 5 final codes.
     assert_eq!(b.used(), 5 * 8 + 5 + 5 * 8);
     drop(beam);
+}
+
+// The scratch that a fully connected layer takes for its extra bands must not stay charged while
+// the beam runs: what one thread works with, plus the 4096 bytes of each extra thread
+// (`Limits::max_threads`), works with any `max_threads`.
+#[test]
+fn recognize_with_a_budget_for_one_thread_works_at_any_max_threads() {
+    let (wide, steps) = (1024, 200);
+    let fc = |act, ni: usize, no: usize| {
+        let w = (0..no * (ni + 1))
+            .map(|i| (i % 11) as f64 / 100.0)
+            .collect();
+        Layer::FullyConnected(FullyConnected::new(
+            "fc",
+            act,
+            Matrix::new(no, ni, w, &lim()).unwrap(),
+        ))
+    };
+    let mut r = synthetic();
+    r.net.input_height = 8;
+    r.net.x_scale = 1;
+    r.net.root = Layer::Series(
+        Series::new(
+            "net",
+            vec![
+                Layer::Reconfig(Reconfig::new("rows", 1, 1, 8)),
+                fc(Activation::Tanh, 8, wide),
+                fc(Activation::Softmax, wide, 5),
+            ],
+        )
+        .unwrap(),
+    );
+    let img = gray(steps, 8, 128);
+    let pool = crate::ThreadPool::new(4).unwrap();
+    let run = |max_alloc: usize, max_threads: usize| {
+        let l = Limits {
+            max_alloc,
+            max_threads,
+            pool: Some(pool.clone()),
+            ..lim()
+        };
+        r.recognize(&img, &l, &nc()).map(drop)
+    };
+    let (mut lo, mut hi) = (0usize, 16usize << 20);
+    assert_eq!(run(hi, 1), Ok(()));
+    while hi - lo > 1 {
+        let mid = lo + (hi - lo) / 2;
+        match run(mid, 1) {
+            Ok(()) => hi = mid,
+            Err(_) => lo = mid,
+        }
+    }
+    for n in [2usize, 4] {
+        let max_alloc = hi + (n - 1) * 4096;
+        assert_eq!(
+            run(max_alloc, n),
+            Ok(()),
+            "max_alloc {max_alloc}, {n} threads"
+        );
+    }
 }

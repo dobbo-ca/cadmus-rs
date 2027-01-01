@@ -212,14 +212,55 @@ fn new_scaled(cx: &mut Cx, scale: f32, src: &Bitmap) -> Result<Bitmap, Error> {
     cx.bitmap(w, h, 8)
 }
 
+/// Where dest pixels start and end along one axis of src, in sixteenths of a src pixel.
+#[derive(Clone, Copy)]
+struct Sixteenths {
+    /// Sixteenths of a src pixel per dest pixel.
+    step: f64,
+    /// The step as Leptonica computes it. An f32 has 24 bits, which hold a sixteenth up to pixel
+    /// 2^20: in a longer image (never under the default caps) it misplaces pixels, even past the
+    /// last one, and this is `None`.
+    single: Option<f32>,
+}
+
+impl Sixteenths {
+    fn new(src: usize, dst: usize) -> Self {
+        if src.max(dst) <= 1 << 20 {
+            let step = 16.0f32 * src as f32 / dst as f32;
+            return Self {
+                step: f64::from(step),
+                single: Some(step),
+            };
+        }
+        Self {
+            step: 16.0 * src as f64 / dst as f64,
+            single: None,
+        }
+    }
+
+    /// The upper (left) corner of dest pixel `i`.
+    fn start(self, i: usize) -> isize {
+        match self.single {
+            Some(step) => (step * i as f32) as isize,
+            None => (self.step * i as f64) as isize,
+        }
+    }
+
+    /// The lower (right) corner of dest pixel `i`: a double in Leptonica, which the upper one is
+    /// not; the asymmetry is observable.
+    fn end(self, i: usize) -> isize {
+        (self.step * (i as f64 + 1.0)) as isize
+    }
+}
+
 /// Each src pixel is divided into 16x16 sub-pixels and each dest pixel is the area-weighted blend
 /// of the four src pixels nearest its upper-left corner.
 fn scale_gray_li_low(cx: &Cx, dst: &mut Bitmap, src: &Bitmap) -> Result<(), Error> {
     let (ws, hs) = (src.width as isize, src.height as isize);
     let (wd, hd) = (dst.width, dst.height);
     // (scx, scy) map dest coords to src coords, in sixteenths of a pixel.
-    let scx = 16.0f32 * ws as f32 / wd as f32;
-    let scy = 16.0f32 * hs as f32 / hd as f32;
+    let scx = Sixteenths::new(src.width, wd);
+    let scy = Sixteenths::new(src.height, hd);
     let (wm2, hm2) = (ws - 2, hs - 2);
 
     let stride = dst.stride;
@@ -230,10 +271,10 @@ fn scale_gray_li_low(cx: &Cx, dst: &mut Bitmap, src: &Bitmap) -> Result<(), Erro
         &mut dst.pix,
         stride,
         |i, row| {
-            let ypm = (scy * i as f32) as isize;
+            let ypm = scy.start(i);
             let (yp, yf) = (ypm >> 4, ypm & 0x0f);
             for j in 0..wd {
-                let xpm = (scx * j as f32) as isize;
+                let xpm = scx.start(j);
                 let (xp, xf) = (xpm >> 4, xpm & 0x0f);
                 let px = |x: isize, y: isize| isize::from(src.at(x as usize, y as usize));
 
@@ -488,8 +529,8 @@ fn area_map_2_row(src: &Bitmap, w: usize, i: usize, row: &mut [u8]) {
 fn scale_gray_area_map_low(cx: &Cx, dst: &mut Bitmap, src: &Bitmap) -> Result<(), Error> {
     let (ws, hs) = (src.width as isize, src.height as isize);
     let (wd, hd) = (dst.width, dst.height);
-    let scx = 16.0f32 * ws as f32 / wd as f32;
-    let scy = 16.0f32 * hs as f32 / hd as f32;
+    let scx = Sixteenths::new(src.width, wd);
+    let scy = Sixteenths::new(src.height, hd);
     let (wm2, hm2) = (ws - 2, hs - 2);
     let px = |x: isize, y: isize| isize::from(src.at(x as usize, y as usize));
 
@@ -501,16 +542,14 @@ fn scale_gray_area_map_low(cx: &Cx, dst: &mut Bitmap, src: &Bitmap) -> Result<()
         &mut dst.pix,
         stride,
         |i, row| {
-            // The lower corner promotes to double in Leptonica, the upper one does not; the
-            // asymmetry is observable.
-            let yu = (scy * i as f32) as isize;
-            let yl = (f64::from(scy) * (i as f64 + 1.0)) as isize;
+            let yu = scy.start(i);
+            let yl = scy.end(i);
             let (yup, yuf) = (yu >> 4, yu & 0x0f);
             let (ylp, ylf) = (yl >> 4, yl & 0x0f);
             let dely = ylp - yup;
             for j in 0..wd {
-                let xu = (scx * j as f32) as isize;
-                let xl = (f64::from(scx) * (j as f64 + 1.0)) as isize;
+                let xu = scx.start(j);
+                let xl = scx.end(j);
                 let (xup, xuf) = (xu >> 4, xu & 0x0f);
                 let (xlp, xlf) = (xl >> 4, xl & 0x0f);
                 let delx = xlp - xup;

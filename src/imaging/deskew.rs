@@ -97,7 +97,7 @@ pub(crate) fn skew_angle_in(
     let bands = par::band_count(
         budget,
         ink.len().saturating_mul(refine_angles),
-        sweep_angles * std::mem::size_of::<f64>(),
+        (sweep_angles * std::mem::size_of::<f64>()).saturating_add(band_bytes),
         band_bytes,
     )
     .min(refine_angles);

@@ -27,6 +27,7 @@ use cadmus::tessdata::{self, Model, Type, quote};
 use cadmus::{Budget, Limits};
 use std::fmt::Write as _;
 use std::io::{Read, Write};
+use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
 #[derive(Default, Clone, Copy)]
@@ -101,7 +102,7 @@ fn format_g(v: f64, prec: Option<usize>) -> String {
 }
 
 /// Reads `path` whole, but refuses a file over `max` bytes without reading past it.
-fn read_capped(path: &str, max: usize) -> std::io::Result<Vec<u8>> {
+fn read_capped(path: &Path, max: usize) -> std::io::Result<Vec<u8>> {
     let mut buf = Vec::new();
     std::fs::File::open(path)? // nosemgrep: rust.actix.path-traversal.tainted-path.tainted-path -- local CLI, the path is the caller's own argument
         .take(max as u64 + 1)
@@ -112,15 +113,16 @@ fn read_capped(path: &str, max: usize) -> std::io::Result<Vec<u8>> {
     Ok(buf)
 }
 
-fn dump(path: &str, opt: Options, w: &mut impl Write) -> Res<()> {
+fn dump(path: &Path, opt: Options, w: &mut impl Write) -> Res<()> {
     let limits = Limits::default();
-    let raw = read_capped(path, limits.max_model_bytes).map_err(e(&format!("reading {path}")))?;
+    let name = path.display();
+    let raw = read_capped(path, limits.max_model_bytes).map_err(e(&format!("reading {name}")))?;
     let c = tessdata::parse_container(&raw, &limits).map_err(e("parsing container"))?;
     let version = c.version(&limits).map_err(e("reading the version"))?;
     let io = |r: std::io::Result<()>| r.map_err(|x| x.to_string());
     io(write!(
         w,
-        "{path}\nversion: {version}\nbyte-swapped: {}\n\ncomponents:\n",
+        "{name}\nversion: {version}\nbyte-swapped: {}\n\ncomponents:\n",
         c.swapped()
     ))?;
     for t in c.present() {
@@ -220,24 +222,25 @@ fn dump(path: &str, opt: Options, w: &mut impl Write) -> Res<()> {
     Ok(())
 }
 
-fn dump_activations(model_path: &str, image_path: &str, w: &mut impl Write) -> Res<()> {
+fn dump_activations(model_path: &Path, image_path: &Path, w: &mut impl Write) -> Res<()> {
     let limits = Limits::default();
     let raw = read_capped(model_path, limits.max_model_bytes)
-        .map_err(e(&format!("reading {model_path}")))?;
+        .map_err(e(&format!("reading {}", model_path.display())))?;
     let budget = Budget::new(&limits);
     let cancel = AtomicBool::new(false);
     let c = tessdata::parse_container(&raw, &limits).map_err(e("parsing container"))?;
     let lstm = c
         .entry(Type::Lstm)
-        .ok_or_else(|| format!("{model_path} has no lstm component"))?;
+        .ok_or_else(|| format!("{} has no lstm component", model_path.display()))?;
     let rec = tessdata::parse_recognizer(lstm, c.swapped(), &budget, &cancel)
         .map_err(e("parsing recognizer"))?;
     // A PGM is the pixels plus a short header.
     let img_cap = usize::try_from(limits.max_pixels)
         .unwrap_or(usize::MAX)
         .saturating_add(1 << 16);
-    let img_raw = read_capped(image_path, img_cap).map_err(e(&format!("opening {image_path}")))?;
-    let img = Bitmap::from_pgm(&img_raw, &limits).map_err(e(&format!("decoding {image_path}")))?;
+    let image = image_path.display();
+    let img_raw = read_capped(image_path, img_cap).map_err(e(&format!("opening {image}")))?;
+    let img = Bitmap::from_pgm(&img_raw, &limits).map_err(e(&format!("decoding {image}")))?;
     let net = Network::build(&rec, &limits, &cancel).map_err(e("building network"))?;
     let norm = normalize(
         &img,
@@ -291,12 +294,17 @@ fn main() {
     let mut opt = Options::default();
     let mut activations = false;
     let mut args = Vec::new();
-    for a in std::env::args().skip(1) {
-        match a.trim_start_matches('-') {
-            "unicharset" if a.starts_with('-') => opt.unicharset = true,
-            "recoder" if a.starts_with('-') => opt.recoder = true,
-            "dawgs" if a.starts_with('-') => opt.dawgs = true,
-            "activations" if a.starts_with('-') => activations = true,
+    for a in std::env::args_os().skip(1) {
+        // A name that is not UTF-8 is no flag.
+        let flag = a
+            .to_str()
+            .and_then(|s| s.strip_prefix('-'))
+            .unwrap_or_default();
+        match flag.trim_start_matches('-') {
+            "unicharset" => opt.unicharset = true,
+            "recoder" => opt.recoder = true,
+            "dawgs" => opt.dawgs = true,
+            "activations" => activations = true,
             _ => args.push(a),
         }
     }
@@ -307,16 +315,19 @@ fn main() {
             eprintln!("usage: cadmusdump -activations <model.traineddata> <line.pgm>");
             std::process::exit(2);
         }
-        (dump_activations(&args[0], &args[1], &mut out), 1)
+        (
+            dump_activations(Path::new(&args[0]), Path::new(&args[1]), &mut out),
+            1,
+        )
     } else {
         if args.len() != 1 {
             eprintln!("usage: cadmusdump [-unicharset] [-recoder] [-dawgs] <model.traineddata>");
             std::process::exit(2);
         }
-        (dump(&args[0], opt, &mut out), 1)
+        (dump(Path::new(&args[0]), opt, &mut out), 1)
     };
-    let _ = out.flush();
-    if let Err(err) = res {
+    let flushed = out.flush().map_err(e("writing the output"));
+    if let Err(err) = res.and(flushed) {
         eprintln!("cadmusdump: {err}");
         std::process::exit(code);
     }
@@ -326,9 +337,9 @@ fn main() {
 mod tests {
     use super::*;
 
-    fn model_path() -> Option<String> {
-        let p = format!("{}/tests/data/eng.traineddata", env!("CARGO_MANIFEST_DIR"));
-        std::path::Path::new(&p).exists().then_some(p)
+    fn model_path() -> Option<std::path::PathBuf> {
+        let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/eng.traineddata");
+        p.exists().then_some(p)
     }
 
     #[test]
@@ -398,13 +409,20 @@ mod tests {
         let mut sink = Vec::new();
         assert!(
             dump(
-                "/nonexistent/model.traineddata",
+                Path::new("/nonexistent/model.traineddata"),
                 Options::default(),
                 &mut sink
             )
             .is_err()
         );
-        assert!(dump_activations("/nonexistent/m", "/nonexistent/i", &mut sink).is_err());
+        assert!(
+            dump_activations(
+                Path::new("/nonexistent/m"),
+                Path::new("/nonexistent/i"),
+                &mut sink
+            )
+            .is_err()
+        );
     }
 
     /// The assertions of `cmd/cadmusdump/main_test.go`, as written.
@@ -483,9 +501,8 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let f = dir.join("big");
         std::fs::write(&f, [0u8; 100]).unwrap();
-        let p = f.to_str().unwrap();
-        assert!(read_capped(p, 100).is_ok());
-        assert!(read_capped(p, 99).is_err());
+        assert!(read_capped(&f, 100).is_ok());
+        assert!(read_capped(&f, 99).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -534,7 +551,7 @@ mod tests {
         let line = dir.join("line.pgm");
         std::fs::write(&line, pgm).unwrap();
         let mut out = Vec::new();
-        dump_activations(&model, line.to_str().unwrap(), &mut out).unwrap();
+        dump_activations(&model, &line, &mut out).unwrap();
         let text = String::from_utf8(out).unwrap();
         let names: Vec<&str> = text
             .lines()

@@ -1509,3 +1509,61 @@ fn sauvola_reports_a_small_budget_before_a_set_cancel_flag() {
     assert_eq!(sauvola(&g, 5, 0.34, &small, &set), Err(Error::AllocLimit));
     assert_eq!(sauvola(&g, 5, 0.34, &lim(), &set), Err(Error::Cancelled));
 }
+
+#[test]
+fn sauvola_finds_ink_when_a_window_sum_is_over_u32() {
+    // 4105 * 4105 * 255 is over 2^32; the image is the smallest that window fits.
+    let (side, window) = (2053usize, 4105usize);
+    let mut g = bm(side, side, 8);
+    g.pix.fill(255);
+    for y in 1000..1020 {
+        for x in 1000..1020 {
+            g.set(x, y, 0);
+        }
+    }
+    let got = sauvola(&g, window, 0.34, &lim(), &nc()).unwrap();
+    assert_eq!(count_fg(&got), 400);
+}
+
+/// Scales a flat image so wide that its columns, in sixteenths, need more than the 24
+/// bits of an f32: a read outside the row panics, a wrong weight changes a pixel.
+fn scale_a_very_wide_image(w: usize, h: usize, factor: f64) {
+    let l = Limits {
+        max_width: 1 << 25,
+        ..lim()
+    };
+    let src = Bitmap::from_gray8(w, h, &vec![77; w * h], &l).unwrap();
+    let got = scale_gray(&src, factor, &l, &nc()).unwrap();
+    assert!(got.pix.iter().all(|&p| p == 77));
+}
+
+#[test]
+fn linear_interpolation_stays_inside_a_very_wide_row() {
+    scale_a_very_wide_image(1_048_577, 1, 11.0);
+}
+
+#[test]
+fn area_map_stays_inside_a_very_wide_row() {
+    scale_a_very_wide_image(16_777_230, 1, 0.69);
+}
+
+#[test]
+fn area_map_weighs_the_pixels_of_a_very_wide_image() {
+    // Three rows: one dest row is away from the edge, so its pixels are weighted.
+    scale_a_very_wide_image(16_777_216, 3, 0.69);
+}
+
+#[test]
+fn conn_comp_refuses_a_plane_over_the_caps() {
+    // No pixels, so neither the shape check nor the budget stops the row loop.
+    let b = Bitmap {
+        width: 0,
+        height: usize::MAX,
+        depth: 1,
+        stride: 0,
+        pix: Vec::new(),
+    };
+    // The flag ends the call if it does loop.
+    let set = AtomicBool::new(true);
+    assert_eq!(conn_comp(&b, 8, &lim(), &set), Err(Error::PixelLimit));
+}

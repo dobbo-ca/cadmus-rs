@@ -142,6 +142,8 @@ fn is_dawg_index(index: usize) -> bool {
 pub(super) struct Beam<'a> {
     /// Every growth of the arenas is charged to this before it is made.
     budget: &'a Budget,
+    /// Checked at every dictionary position, whose cost the model controls.
+    cancel: &'a AtomicBool,
     cs: &'a Unicharset,
     dict: Option<Dict<'a>>,
     null_char: usize,
@@ -167,6 +169,7 @@ impl<'a> Beam<'a> {
         r: &'a Recognizer,
         num_outputs: usize,
         budget: &'a Budget,
+        cancel: &'a AtomicBool,
         bufs: &mut BeamBufs,
     ) -> Result<Beam<'a>, Error> {
         let null_char = r.net.null_char;
@@ -180,6 +183,7 @@ impl<'a> Beam<'a> {
         // codes seen while `final_codes` is made.
         let mut b = Beam {
             budget,
+            cancel,
             cs: &r.charset,
             dict: r.dict(),
             null_char,
@@ -561,7 +565,7 @@ impl<'a> Beam<'a> {
         self.active.clear();
         let word_start = match uni_prev {
             None => {
-                dict.start_into(&mut self.active, budget)?;
+                dict.start_into(&mut self.active, budget, self.cancel)?;
                 true
             }
             Some(u) if self.nodes[u].dawgs.1 != 0 => {
@@ -581,6 +585,7 @@ impl<'a> Beam<'a> {
             false,
             &mut self.positions,
             budget,
+            self.cancel,
         )?;
         if permuter == NO_PERM {
             return Ok(());
@@ -643,7 +648,7 @@ impl<'a> Beam<'a> {
         let dawgs = match self.dict {
             Some(d) => {
                 let at = self.positions.len();
-                d.start_into(&mut self.positions, self.budget)?;
+                d.start_into(&mut self.positions, self.budget, self.cancel)?;
                 (at, self.positions.len() - at)
             }
             None => NO_POSITIONS,
@@ -872,7 +877,7 @@ impl Recognizer {
     /// it is enabled, and returns the symbols with their certainty and rating.
     ///
     /// The nodes, steps and every symbol and its text are charged to `limits.max_alloc` as they
-    /// are made, and the cancel flag is checked at every timestep.
+    /// are made, and the cancel flag is checked at every timestep and dictionary position.
     ///
     /// # Errors
     ///
@@ -922,7 +927,7 @@ impl Recognizer {
         if width == 0 {
             return Ok(());
         }
-        let mut b = Beam::new(self, out.features, budget, bufs)?;
+        let mut b = Beam::new(self, out.features, budget, cancel, bufs)?;
         let mut steps = std::mem::take(&mut bufs.steps);
         grow(budget, &mut steps, width)?;
         for t in 0..width {

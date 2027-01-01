@@ -7,6 +7,11 @@
 - `tessdata`: a unicharset must be UTF-8; layer nesting is capped at 64; strings read from the
   model (layer names, the spec and the version string) are lossily decoded.
   `imaging::scale_gray` rejects an empty source.
+- `imaging::sauvola` sums a window of 4105 pixels or more (a sum of up to 2^32 and over) in 64 bits;
+  Go and Leptonica let the 32-bit sum wrap, which loses the ink on a light page.
+- `imaging::scale_gray` places the pixels of an image more than 2^20 pixels wide or high, before or
+  after the scaling (over the default `max_width` and `max_height`), in f64. Go and Leptonica use
+  f32, which misplaces them; the area map then weighs them wrongly and Go can panic.
 - `nn::tanh` and `nn::logistic` return NaN for a NaN input, where Go's table lookup panics (a
   forward pass that reaches one fails with `Error::Network`).
 - `Recognizer` owns the dawgs and builds a `dict::Dict` view on demand (`Go: r.Dict`, now

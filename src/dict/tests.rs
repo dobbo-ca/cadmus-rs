@@ -208,3 +208,18 @@ fn public_entry_points_check_the_limits() {
         Err(crate::Error::AllocLimit)
     );
 }
+
+// A model decides how much of a dawg a lookup scans and how many positions a word has, so the flag
+// is checked at every position, not once per letter.
+#[test]
+fn a_set_cancel_flag_stops_the_lookups() {
+    let cs = charset();
+    let word = dawg(&[edge(4, true, true, 0)]);
+    let d = Dict::new(&cs, None, Some(&word), None);
+    let (b, set, mut out) = (bud(), AtomicBool::new(true), Vec::new());
+    assert_eq!(d.start_into(&mut out, &b, &set), Err(Error::Cancelled));
+    let mut letter =
+        |active: &[Position]| d.letter_is_okay_into(NO_PERM, active, 4, false, &mut out, &b, &set);
+    assert_eq!(letter(&d.start_raw()), Err(Error::Cancelled));
+    assert_eq!(letter(&[]), Ok((NO_PERM, false)));
+}

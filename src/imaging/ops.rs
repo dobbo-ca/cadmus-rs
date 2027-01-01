@@ -216,13 +216,14 @@ impl Drop for Stack<'_> {
 /// column within that row (Leptonica's `pixConnComp` order). An all-background bitmap yields an
 /// empty vec.
 ///
-/// Enforces `max_alloc` (visited map, stack and components). It runs on the calling thread.
+/// Enforces `max_alloc` (visited map, stack and components) and the plane caps. It runs on the
+/// calling thread.
 ///
 /// # Errors
 ///
 /// `Error::Imaging` for a depth other than 1 or a connectivity other than 4 or 8,
-/// `Error::AllocLimit` over `max_alloc`, `Error::OutOfMemory` if the allocator refuses,
-/// `Error::Cancelled` if `cancel` is set.
+/// `Error::PixelLimit` over a plane cap, `Error::AllocLimit` over `max_alloc`,
+/// `Error::OutOfMemory` if the allocator refuses, `Error::Cancelled` if `cancel` is set.
 pub fn conn_comp(
     b: &Bitmap,
     connectivity: usize,
@@ -230,6 +231,7 @@ pub fn conn_comp(
     cancel: &AtomicBool,
 ) -> Result<Vec<Component>, Error> {
     need_depth(b, 1, "ConnComp")?;
+    limits.check_plane(b.width, b.height)?;
     let deltas = neighbours(connectivity)?;
     let budget = Budget::new(limits);
     let (w, h) = (b.width, b.height);
