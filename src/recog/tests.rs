@@ -807,8 +807,8 @@ fn scored_n(n: usize) -> Vec<Scored> {
 fn the_beam_is_charged_for_what_it_holds() {
     let r = synthetic();
     let b = bud();
-    let mut bufs = beam::BeamBufs::default();
-    let beam = beam::Beam::new(&r, 5, &b, &mut bufs).unwrap();
+    let (cancel, mut bufs) = (nc(), beam::BeamBufs::default());
+    let beam = beam::Beam::new(&r, 5, &b, &cancel, &mut bufs).unwrap();
     // 5 outputs: 8 bytes of unichar id and 1 of flag each, and the room for 5 final codes.
     assert_eq!(b.used(), 5 * 8 + 5 + 5 * 8);
     drop(beam);

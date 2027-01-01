@@ -64,7 +64,8 @@ model, 1<<27 pixel plane, a 65,536 pixel line width, which is `max_width`) plus 
   `max_alloc`, down to the smallest value each call succeeds with.
 - Threads and pools: see [threading.md](threading.md).
 - **Cancellation.** The calls that can run long take `cancel: &AtomicBool` and check it per row,
-  timestep or layer, on every thread. When it is set they return `Error::Cancelled` at the next
+  timestep or layer (the beam search also per dictionary position, whose cost the model controls), on
+  every thread. When it is set they return `Error::Cancelled` at the next
   check and drop what they built. The crate never sets or resets the flag. `Recognizer::new`
   also checks it between the model components.
 - **Errors.** Limit errors are their own `Error` variants, so a caller can match on them:

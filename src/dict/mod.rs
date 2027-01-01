@@ -2,8 +2,10 @@
 //! `Dict::GetStartingNode` and `Dict::char_for_dawg` from `src/dict/dict.cpp` and `dict.h` of
 //! Tesseract OCR (Apache-2.0, see NOTICE).
 
+use crate::imaging::check_cancel;
 use crate::tessdata::{Dawg, NO_EDGE, PATTERN_UNICHAR_ID, PROP_DIGIT, Unicharset};
 use crate::{Budget, Error, Limits};
+use std::sync::atomic::AtomicBool;
 
 /// Which lexicon a dawg is, which decides how its unichar ids are folded before lookup and which
 /// other dawgs may follow it.
@@ -90,13 +92,20 @@ impl<'a> Dict<'a> {
     /// the caller's to release).
     pub(crate) fn start_in(&self, budget: &Budget) -> Result<Vec<Position>, Error> {
         let mut out = Vec::new();
-        self.start_into(&mut out, budget)?;
+        self.start_into(&mut out, budget, &AtomicBool::new(false))?;
         Ok(out)
     }
 
     /// `start_in`, appending to `out` (the caller's, which keeps its capacity from one call to the
-    /// next); the growth is charged to `budget`.
-    pub(crate) fn start_into(&self, out: &mut Vec<Position>, budget: &Budget) -> Result<(), Error> {
+    /// next); the growth is charged to `budget`. `cancel` is checked once, as the lookup may scan
+    /// a whole dawg.
+    pub(crate) fn start_into(
+        &self,
+        out: &mut Vec<Position>,
+        budget: &Budget,
+        cancel: &AtomicBool,
+    ) -> Result<(), Error> {
+        check_cancel(cancel)?;
         let punc_available = self.dawgs[PUNC_IDX]
             .is_some_and(|p| p.edge_char(0, PATTERN_UNICHAR_ID, true) != NO_EDGE);
 
@@ -168,8 +177,15 @@ impl<'a> Dict<'a> {
         budget: &Budget,
     ) -> Result<(PermuterType, Vec<Position>, bool), Error> {
         let mut updated = Vec::new();
-        let (perm, valid_end) =
-            self.letter_is_okay_into(prev, active, unichar_id, word_end, &mut updated, budget)?;
+        let (perm, valid_end) = self.letter_is_okay_into(
+            prev,
+            active,
+            unichar_id,
+            word_end,
+            &mut updated,
+            budget,
+            &AtomicBool::new(false),
+        )?;
         if perm == NO_PERM {
             budget.release(updated.capacity() * std::mem::size_of::<Position>());
             return Ok((NO_PERM, Vec::new(), false));
@@ -180,7 +196,8 @@ impl<'a> Dict<'a> {
     /// `letter_is_okay_in`, appending the surviving positions to `updated` (the caller's, which
     /// keeps its capacity from one call to the next) and returning the permuter and whether the
     /// word may end here. Nothing is appended when the permuter is `NO_PERM`. The growth is
-    /// charged to `budget`.
+    /// charged to `budget`. `cancel` is checked for every active position: each may scan whole
+    /// dawgs, and a model can give a word as many positions as it has letters.
     pub(crate) fn letter_is_okay_into(
         &self,
         prev: PermuterType,
@@ -189,6 +206,7 @@ impl<'a> Dict<'a> {
         word_end: bool,
         updated: &mut Vec<Position>,
         budget: &Budget,
+        cancel: &AtomicBool,
     ) -> Result<(PermuterType, bool), Error> {
         // A word may never contain the pattern wildcard; accepting it would let a pattern dawg
         // match arbitrary text.
@@ -207,6 +225,7 @@ impl<'a> Dict<'a> {
         };
 
         for pos in active {
+            check_cancel(cancel)?;
             let punc = usize::try_from(pos.punc_index)
                 .ok()
                 .and_then(|i| self.dawgs.get(i).copied().flatten());
