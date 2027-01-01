@@ -145,7 +145,7 @@ impl Recognizer {
     /// image, or on one of the same size that finds no more words and no longer strings, so that
     /// the beam's random border taps have not moved the need past the kept buffers) makes no
     /// allocator call at all; with more threads it makes small allocations bounded by the thread
-    /// count (the pool's job boxes and the list of bands). When both calls succeed the result is the
+    /// count (the pool's job boxes, the list of bands and their scratch). When both calls succeed the result is the
     /// same as `recognize`'s, byte for byte, for every workspace, line, thread count and sequence of
     /// calls in which both sides succeed (a call that fails part way has drawn only part of the
     /// random border taps, so after one side alone fails the two generators are out of step). Under a `max_alloc` just below a fresh call's peak the warm call may succeed where

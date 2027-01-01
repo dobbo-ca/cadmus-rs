@@ -110,7 +110,8 @@ is the workspace's size, which is the largest line it has served, not the sum of
 needs at once; set `max_alloc` no tighter than the call that built the buffers needs.
 
 **Threads.** With `max_threads` above 1 a call may make small allocations, bounded by the thread
-count: the pool's job boxes and the list of bands of a `FullyConnected` layer (each extra thread is
+count: the pool's job boxes and, for a `FullyConnected` layer, the list of bands and the scratch vectors of
+each band but the first, which are freed when the layer ends (each extra thread is
 charged 4096 bytes to `max_alloc`, as ever). Everything else is reused.
 
 **Memory is held until the workspace is dropped.** It grows to the largest call it has served and

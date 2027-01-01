@@ -661,16 +661,9 @@ impl FullyConnected {
             .saturating_mul(no)
             .saturating_mul(ni.saturating_add(1));
         type Band<'a> = (usize, &'a mut [f32], &'a mut [f64], &'a mut [f64]);
-        // The scratch of one band, so that the band count fits the budget (see `band_count`).
-        let scratch = ni
-            .max(1)
-            .saturating_add(no.max(1))
-            .saturating_mul(std::mem::size_of::<f64>())
-            .saturating_add(std::mem::size_of::<Band>());
-        let bands = par::band_count(cx.budget, work, 0, scratch);
-        let per_band = steps.div_ceil(bands).max(1);
-        let mut u = cx.f64s(bands * ni.max(1))?;
-        let mut v = cx.f64s(bands * no.max(1))?;
+        // All that one band needs is taken first, so that the other bands get what is left.
+        let mut u = cx.f64s(ni.max(1))?;
+        let mut v = cx.f64s(no.max(1))?;
         let int_in = if self.w.is_int8() {
             let mut q = cx.i8s(input.data.len())?;
             for (d, x) in q.iter_mut().zip(&input.data) {
@@ -680,6 +673,14 @@ impl FullyConnected {
         } else {
             None
         };
+        // The scratch of one more band, and the first band's entry in the list of bands.
+        let scratch = ni.max(1).saturating_add(no.max(1));
+        let entry = std::mem::size_of::<Band>();
+        let more_bytes = scratch
+            .saturating_mul(std::mem::size_of::<f64>())
+            .saturating_add(entry);
+        let bands = par::band_count(cx.budget, work, entry, more_bytes);
+        let per_band = steps.div_ceil(bands).max(1);
         // A softmax's output is float in an int8 network too (`FullyConnected::Forward`).
         let int_out = self.w.is_int8() && self.act != Activation::Softmax;
         let never = AtomicBool::new(false);
@@ -715,14 +716,18 @@ impl FullyConnected {
             // No band list, so that a call on one thread allocates nothing.
             band(0, &mut out.data[..], &mut u[..], &mut v[..])?;
         } else {
-            let _bands_hold = cx.budget.hold(bands * std::mem::size_of::<Band>())?;
+            // Not from the pool, which would keep it charged until the call ends.
+            let mut more = cx.budget.buf((bands - 1) * scratch, 0.0f64)?;
+            let _bands_hold = cx.budget.hold(bands * entry)?;
             let mut runs: Vec<Band> = out
                 .data
                 .chunks_mut((per_band * no).max(1))
-                .zip(u.chunks_mut(ni.max(1)))
-                .zip(v.chunks_mut(no.max(1)))
+                .zip(
+                    std::iter::once((&mut u[..], &mut v[..]))
+                        .chain(more.chunks_mut(scratch).map(|s| s.split_at_mut(ni.max(1)))),
+                )
                 .enumerate()
-                .map(|(k, ((d, u), v))| (k * per_band, d, u, v))
+                .map(|(k, (d, (u, v)))| (k * per_band, d, u, v))
                 .collect();
             par::for_each_chunk_mut(cx.budget, cancel, &mut runs[..], 1, |_, run| {
                 let (first, data, u, v) = &mut run[0];

@@ -217,11 +217,11 @@ const MIN_WORK_PER_THREAD: usize = 1 << 15;
 /// `MIN_WORK_PER_THREAD`, at most `max_threads` and the caller plus the pool's workers, at least
 /// 1. A call under the minimum runs on the calling thread alone.
 ///
-/// A call that gives each band its own scratch (`per_band` bytes, charged before the threads are
-/// taken) also needs `fixed` bytes besides the bands while they are live. The count is cut to the
-/// most bands whose scratch and threads fit in what is left of `max_alloc`, so that a budget that
-/// serves one band is not refused because `max_threads` is larger, apart from the threads'
-/// `THREAD_BYTES` that stay charged to the end of the call: it just gets fewer bands.
+/// `fixed` is what a call with one band has yet to charge, its scratch included, and `per_band`
+/// the scratch of each further band (charged before the threads are taken), in bytes. The count
+/// is cut to the most bands whose scratch and threads fit in what is left of `max_alloc`, so that
+/// a budget that serves one band is not refused because `max_threads` is larger, apart from the
+/// threads' `THREAD_BYTES` that stay charged to the end of the call: it just gets fewer bands.
 pub(crate) fn band_count(budget: &Budget, work: usize, fixed: usize, per_band: usize) -> usize {
     let mut wanted = (work / MIN_WORK_PER_THREAD).clamp(1, budget.limits().max_threads.max(1));
     if wanted > 1 {
@@ -233,7 +233,7 @@ pub(crate) fn band_count(budget: &Budget, work: usize, fixed: usize, per_band: u
         .max_alloc
         .saturating_sub(budget.used())
         .saturating_sub(fixed);
-    let fit = 1 + room.saturating_sub(per_band) / per_band.saturating_add(THREAD_BYTES);
+    let fit = 1 + room / per_band.saturating_add(THREAD_BYTES);
     wanted.min(fit)
 }
 

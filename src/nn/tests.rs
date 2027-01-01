@@ -1103,3 +1103,46 @@ fn maxpool_keeps_the_old_value_unless_greater() {
     let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
     assert_eq!(bits(a.row(0)), bits(&want));
 }
+
+// As `fully_connected_with_a_budget_for_one_band_works_at_any_max_threads`, for an int8 layer,
+// whose input copy must be counted too. What one thread works with, plus the 4096 bytes of each
+// extra thread (`Limits::max_threads`), works with any `max_threads`.
+#[test]
+fn int8_fully_connected_with_a_budget_for_one_band_works_at_any_max_threads() {
+    let (ni, no, steps) = (512, 512, 100);
+    let w: Vec<i8> = (0..no * (ni + 1))
+        .map(|i| (i * 7919 % 255) as u8 as i8)
+        .collect();
+    let fc = Layer::FullyConnected(FullyConnected::new(
+        "fc",
+        Activation::Tanh,
+        int8_matrix(no, w, vec![0.01; no]),
+    ));
+    let input = tensor(1, steps, ni);
+    let pool = crate::ThreadPool::new(4).unwrap();
+    let run = |max_alloc: usize, max_threads: usize| {
+        let b = Budget::new(&Limits {
+            max_alloc,
+            max_threads,
+            pool: Some(pool.clone()),
+            ..Limits::default()
+        });
+        fc.forward(&input, &mut Ctx::new(&b)).map(drop)
+    };
+    let (mut lo, mut hi) = (0usize, 16usize << 20);
+    while hi - lo > 1 {
+        let mid = lo + (hi - lo) / 2;
+        match run(mid, 1) {
+            Ok(()) => hi = mid,
+            Err(_) => lo = mid,
+        }
+    }
+    for n in [2usize, 4] {
+        let max_alloc = hi + (n - 1) * 4096;
+        assert_eq!(
+            run(max_alloc, n),
+            Ok(()),
+            "max_alloc {max_alloc}, {n} threads"
+        );
+    }
+}

@@ -27,12 +27,8 @@ pub(crate) fn otsu_threshold_in(
 ) -> Result<u8, Error> {
     check_shape(gray)?;
     budget.limits().check_plane(gray.width, gray.height)?;
-    let bands = par::band_count(
-        budget,
-        gray.width * gray.height,
-        0,
-        std::mem::size_of::<[usize; 256]>(),
-    );
+    let hist_bytes = std::mem::size_of::<[usize; 256]>();
+    let bands = par::band_count(budget, gray.width * gray.height, hist_bytes, hist_bytes);
     let rows = gray.height.div_ceil(bands).max(1);
     let mut parts = budget.buf(bands, [0usize; 256])?;
     par::for_each_chunk_mut(budget, cancel, &mut parts[..], 1, |b, part| {
