@@ -169,7 +169,8 @@ pub(crate) fn sauvola_in(
     }
 
     // Integral images over the reflected image, which is inset by `border` on every side.
-    // Both are inclusive. The u32 sums wrap as Go's do; a window sum is far below 2^32.
+    // Both are inclusive. The u32 sums wrap as Go's do, so the sum of a block of pixels read from
+    // them is exact as long as it is below 2^32.
     let border = half + 1;
     let (pw, ph) = (gray.width + 2 * border, gray.height + 2 * border);
     budget.limits().check_plane(pw, ph)?;
@@ -237,6 +238,8 @@ pub(crate) fn sauvola_in(
     let area = incr * incr;
     let mean_norm = (1.0 / area as f64) as f32;
     let square_norm = 1.0 / area as f64;
+    // The most window rows whose sum fits in a u32: all of them up to a window of 4103.
+    let block = (u32::MAX as usize / (255 * incr)).clamp(1, incr);
 
     let mut out = Bitmap::new_in(gray.width, gray.height, 1, budget)?;
     let (sums, squares) = (&sums[..], &squares[..]);
@@ -269,15 +272,37 @@ pub(crate) fn sauvola_in(
                 let (bl, br) = (&sb[x0..][..n], &sb[x0 + incr..][..n]);
                 let (ql, qr) = (&qt[x0..][..n], &qt[x0 + incr..][..n]);
                 let (rl, rr) = (&qb[x0..][..n], &qb[x0 + incr..][..n]);
+                let mut window = [0f32; 64];
+                if block == incr {
+                    for i in 0..n {
+                        window[i] = br[i]
+                            .wrapping_sub(bl[i])
+                            .wrapping_sub(tr[i])
+                            .wrapping_add(tl[i]) as f32;
+                    }
+                } else {
+                    // Go and Leptonica let the sum of such a window wrap.
+                    for (x, w) in (x0..).zip(&mut window[..n]) {
+                        let sum: u64 = (y..y + incr)
+                            .step_by(block)
+                            .map(|a| {
+                                let (a, b) = (a * pw, (a + block).min(y + incr) * pw);
+                                u64::from(
+                                    sums[b + x + incr]
+                                        .wrapping_sub(sums[b + x])
+                                        .wrapping_sub(sums[a + x + incr])
+                                        .wrapping_add(sums[a + x]),
+                                )
+                            })
+                            .sum();
+                        *w = sum as f32;
+                    }
+                }
                 let mut ink = [0u8; 64];
                 for i in 0..n {
-                    let sum = br[i]
-                        .wrapping_sub(bl[i])
-                        .wrapping_sub(tr[i])
-                        .wrapping_add(tl[i]);
                     let square = rr[i] - rl[i] - qr[i] + ql[i];
 
-                    let mean = i32::from((sum as f32 * mean_norm) as u8);
+                    let mean = i32::from((window[i] * mean_norm) as u8);
                     // A mean square of bytes: far inside i32.
                     let mean_square = ((square_norm * square) + 0.5) as i32;
                     // The two are quantised independently, so guard the subtraction.

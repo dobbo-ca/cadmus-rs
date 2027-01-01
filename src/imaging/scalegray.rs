@@ -212,14 +212,25 @@ fn new_scaled(cx: &mut Cx, scale: f32, src: &Bitmap) -> Result<Bitmap, Error> {
     cx.bitmap(w, h, 8)
 }
 
+/// The sixteenths of a src pixel per dest pixel, as Leptonica computes them. An f32 has 24 bits,
+/// so in a very wide or high image (never under the default caps) the last dest pixel can land
+/// past the last src pixel: the step is then lowered, an ulp at a time, until it does not.
+fn sixteenths(src: usize, dst: usize) -> f32 {
+    let mut step = 16.0f32 * src as f32 / dst as f32;
+    while (step * dst.saturating_sub(1) as f32) as usize >> 4 >= src {
+        step = step.next_down();
+    }
+    step
+}
+
 /// Each src pixel is divided into 16x16 sub-pixels and each dest pixel is the area-weighted blend
 /// of the four src pixels nearest its upper-left corner.
 fn scale_gray_li_low(cx: &Cx, dst: &mut Bitmap, src: &Bitmap) -> Result<(), Error> {
     let (ws, hs) = (src.width as isize, src.height as isize);
     let (wd, hd) = (dst.width, dst.height);
     // (scx, scy) map dest coords to src coords, in sixteenths of a pixel.
-    let scx = 16.0f32 * ws as f32 / wd as f32;
-    let scy = 16.0f32 * hs as f32 / hd as f32;
+    let scx = sixteenths(src.width, wd);
+    let scy = sixteenths(src.height, hd);
     let (wm2, hm2) = (ws - 2, hs - 2);
 
     let stride = dst.stride;
@@ -488,8 +499,8 @@ fn area_map_2_row(src: &Bitmap, w: usize, i: usize, row: &mut [u8]) {
 fn scale_gray_area_map_low(cx: &Cx, dst: &mut Bitmap, src: &Bitmap) -> Result<(), Error> {
     let (ws, hs) = (src.width as isize, src.height as isize);
     let (wd, hd) = (dst.width, dst.height);
-    let scx = 16.0f32 * ws as f32 / wd as f32;
-    let scy = 16.0f32 * hs as f32 / hd as f32;
+    let scx = sixteenths(src.width, wd);
+    let scy = sixteenths(src.height, hd);
     let (wm2, hm2) = (ws - 2, hs - 2);
     let px = |x: isize, y: isize| isize::from(src.at(x as usize, y as usize));
 
